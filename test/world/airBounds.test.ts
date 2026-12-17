@@ -54,7 +54,7 @@ describe('confineAir', () => {
     expect(r.body.y).toBe(100)
   })
 
-  it('reduces the outward component by the depth-scaled push without reversing it', () => {
+  it('subtracts the depth-scaled push from the outward component, keeping tangential speed', () => {
     // depth = (945 - 900) / 90 = 0.5, push = 22 * 0.5 * 0.1 = 1.1
     const r = confineAir({ x: 0, z: -945, vx: 5, vz: -20, y: 100, vy: 0 }, air, 0.1)
     expect(r.warn).toBe(true)
@@ -65,6 +65,15 @@ describe('confineAir', () => {
     expect(inward.warn).toBe(true)
     expect(inward.body.vx).toBe(-10)
     expect(inward.body.vz).toBe(3)
+  })
+
+  it('flips a small outward speed inward when the depth-scaled push exceeds it', () => {
+    // x = 950 => depth = 50/90, push = 22 * (50/90) * 0.1 = 1.2222...
+    const r = confineAir({ x: 950, z: 0, vx: 1, vz: 10, y: 100, vy: 0 }, air, 0.1)
+    expect(r.warn).toBe(true)
+    expect(r.body.vx).toBeCloseTo(1 - 22 * (50 / 90) * 0.1)
+    expect(r.body.vx).toBeLessThan(0) // now heading inward
+    expect(r.body.vz).toBe(10) // tangential untouched
   })
 
   it('hard clamps position but keeps tangential velocity (never stops dead)', () => {

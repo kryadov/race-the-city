@@ -2,8 +2,8 @@
  * Pure airspace boundary and ceiling for aircraft.
  *
  * Same square world as `bounds.ts`: the soft band starts `AIR_SOFT_MARGIN`
- * metres inside the hard square, and the aircraft is pushed back with a
- * depth-scaled inward acceleration while its tangential velocity is kept.
+ * metres inside the hard square, and the aircraft's outward velocity is pushed
+ * inward by a depth-scaled acceleration while its tangential velocity is kept.
  * Past the hard edge the position is clamped and the outward velocity zeroed,
  * so the aircraft glides along the edge rather than stopping dead. There is
  * also a per-city ceiling above the tallest roof and terrain.
@@ -67,12 +67,13 @@ export function confineAir(
     warn = true
     const band = air.hardHalf - air.softHalf
     const depth = band > 0 ? clamp01((cheb - air.softHalf) / band) : 1
-    // Push the outward velocity back inward, never flipping it past zero.
+    // Subtract the depth-scaled inward push from the outward component.
+    // A small outward speed can flip to inward; tangential speed is kept.
     const outward = outV * sign
     if (outward > 0) {
-      const removed = Math.min(outward, AIR_SOFT_PUSH * depth * dt)
-      if (onX) body.vx = outV - removed * sign
-      else body.vz = outV - removed * sign
+      const push = AIR_SOFT_PUSH * depth * dt
+      if (onX) body.vx = outV - push * sign
+      else body.vz = outV - push * sign
     }
     if (cheb > air.hardHalf) {
       if (onX) {
