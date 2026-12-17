@@ -32,6 +32,11 @@ export interface CarInput {
   throttle: number
   steer: number
   brake: boolean
+  /**
+   * Vertical flight axis: +1 climb/up (Space), -1 descend/down (Shift or C),
+   * 0 or absent neutral. Ground cars ignore it.
+   */
+  lift?: number
 }
 
 export function createCar(x = 0, z = 0): CarState {

@@ -31,13 +31,15 @@ export class Keyboard {
 /**
  * Map the set of currently-held physical key codes to a car input. Pure, so it's
  * unit-testable without a DOM. WASD (by physical position) or the arrow keys steer
- * and drive; Space brakes.
+ * and drive; Space brakes (and climbs in flight); Shift or C descends in flight.
  */
 export function readInput(codes: ReadonlySet<string>): CarInput {
   const has = (...k: string[]): boolean => k.some((x) => codes.has(x))
   const throttle = (has('KeyW', 'ArrowUp') ? 1 : 0) - (has('KeyS', 'ArrowDown') ? 1 : 0)
   const steer = (has('KeyD', 'ArrowRight') ? 1 : 0) - (has('KeyA', 'ArrowLeft') ? 1 : 0)
-  return { throttle, steer, brake: has('Space') }
+  const up = has('Space') ? 1 : 0
+  const down = has('ShiftLeft', 'ShiftRight', 'KeyC') ? 1 : 0
+  return { throttle, steer, brake: has('Space'), lift: up - down }
 }
 
 /** A single-press hotkey the game reacts to, identified by physical key code. */

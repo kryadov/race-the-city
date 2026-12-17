@@ -3,10 +3,10 @@ import { readInput, hotkeyFor } from '../../src/vehicle/input'
 
 describe('driving input by physical key code', () => {
   it('drives on WASD by position, so it works on any keyboard layout', () => {
-    expect(readInput(new Set(['KeyW']))).toEqual({ throttle: 1, steer: 0, brake: false })
-    expect(readInput(new Set(['KeyS']))).toEqual({ throttle: -1, steer: 0, brake: false })
-    expect(readInput(new Set(['KeyD']))).toEqual({ throttle: 0, steer: 1, brake: false })
-    expect(readInput(new Set(['KeyA']))).toEqual({ throttle: 0, steer: -1, brake: false })
+    expect(readInput(new Set(['KeyW']))).toEqual({ throttle: 1, steer: 0, brake: false, lift: 0 })
+    expect(readInput(new Set(['KeyS']))).toEqual({ throttle: -1, steer: 0, brake: false, lift: 0 })
+    expect(readInput(new Set(['KeyD']))).toEqual({ throttle: 0, steer: 1, brake: false, lift: 0 })
+    expect(readInput(new Set(['KeyA']))).toEqual({ throttle: 0, steer: -1, brake: false, lift: 0 })
   })
 
   it('drives on the arrow keys too', () => {
@@ -26,9 +26,23 @@ describe('driving input by physical key code', () => {
     expect(readInput(new Set(['KeyA', 'KeyD'])).steer).toBe(0)
   })
 
+  it('maps Space to lift +1 and Shift/C to lift -1 while keeping Space as brake', () => {
+    expect(readInput(new Set(['Space']))).toMatchObject({ brake: true, lift: 1 })
+    expect(readInput(new Set(['ShiftLeft']))).toMatchObject({ brake: false, lift: -1 })
+    expect(readInput(new Set(['ShiftRight']))).toMatchObject({ lift: -1 })
+    expect(readInput(new Set(['KeyC']))).toMatchObject({ lift: -1 })
+    expect(readInput(new Set(['KeyW']))).toMatchObject({ throttle: 1, lift: 0 })
+    expect(readInput(new Set(['Space', 'ShiftLeft']))).toMatchObject({ lift: 0 })
+  })
+
   it('ignores the characters a layout would produce — it reads codes, not keys', () => {
     // The Cyrillic W-position yields 'ц'; we key off 'KeyW' in the code set, never the char.
-    expect(readInput(new Set(['ц', 'w', 'a']))).toEqual({ throttle: 0, steer: 0, brake: false })
+    expect(readInput(new Set(['ц', 'w', 'a']))).toEqual({
+      throttle: 0,
+      steer: 0,
+      brake: false,
+      lift: 0,
+    })
   })
 })
 
