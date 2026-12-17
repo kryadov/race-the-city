@@ -208,57 +208,42 @@ function stepPlane(
   const fz0 = Math.sin(car.heading)
   const vFwd0 = car.vx * fx0 + car.vz * fz0
   const groundHere = provider.heightAt(car.x, car.z)
-  const wasGrounded = car.y <= groundHere + GROUND_EPS
+  // A positive vy at the surface is a bounce still lifting off, not a second
+  // grounding: keep it in the air phase so the kick is not zeroed next frame.
+  const wasGrounded = car.y <= groundHere + GROUND_EPS && car.vy <= 0
 
   let heading: number
-  let vx: number
-  let vz: number
   if (wasGrounded) {
     // Ground taxi: steer scaled by speed (reversed when backing), grip like a car.
     const speedFactor = Math.min(1, Math.abs(vFwd0) / spec.turnSpeedRef)
     const dir = vFwd0 < 0 ? -1 : 1
     heading = car.heading + input.steer * spec.turnRate * speedFactor * dir * dt
-    const fx = Math.cos(heading)
-    const fz = Math.sin(heading)
-    const rx = -fz
-    const rz = fx
-    let vF = car.vx * fx + car.vz * fz
-    let vL = car.vx * rx + car.vz * rz
-    vF += input.throttle * spec.accel * dt
-    if (input.brake) {
-      const b = spec.brakeAccel * dt
-      vF = vF > 0 ? Math.max(0, vF - b) : Math.min(0, vF + b)
-    }
-    vF *= Math.exp(-spec.dragForward * dt)
-    if (Math.abs(vF) < 0.001) vF = 0
-    vF = clamp(vF, -spec.maxReverse, spec.maxSpeed)
-    vL *= Math.exp(-spec.gripLateral * dt)
-    vx = vF * fx + vL * rx
-    vz = vF * fz + vL * rz
   } else {
     // Air phase: steering authority scales with speed, velocity turns with heading.
     const speed0 = Math.hypot(car.vx, car.vz)
     heading =
       car.heading +
       input.steer * spec.turnRate * Math.min(1, speed0 / spec.turnSpeedRef) * dt
-    const fx = Math.cos(heading)
-    const fz = Math.sin(heading)
-    const rx = -fz
-    const rz = fx
-    let vF = car.vx * fx + car.vz * fz
-    let vL = car.vx * rx + car.vz * rz
-    vF += input.throttle * spec.accel * dt
-    if (input.brake) {
-      const b = spec.brakeAccel * dt
-      vF = vF > 0 ? Math.max(0, vF - b) : Math.min(0, vF + b)
-    }
-    vF *= Math.exp(-spec.dragForward * dt)
-    if (Math.abs(vF) < 0.001) vF = 0
-    vF = clamp(vF, -spec.maxReverse, spec.maxSpeed)
-    vL *= Math.exp(-spec.gripLateral * dt)
-    vx = vF * fx + vL * rx
-    vz = vF * fz + vL * rz
   }
+
+  // Shared velocity update for both phases, in the new heading's basis.
+  const fx = Math.cos(heading)
+  const fz = Math.sin(heading)
+  const rx = -fz
+  const rz = fx
+  let vF = car.vx * fx + car.vz * fz
+  let vL = car.vx * rx + car.vz * rz
+  vF += input.throttle * spec.accel * dt
+  if (input.brake) {
+    const b = spec.brakeAccel * dt
+    vF = vF > 0 ? Math.max(0, vF - b) : Math.min(0, vF + b)
+  }
+  vF *= Math.exp(-spec.dragForward * dt)
+  if (Math.abs(vF) < 0.001) vF = 0
+  vF = clamp(vF, -spec.maxReverse, spec.maxSpeed)
+  vL *= Math.exp(-spec.gripLateral * dt)
+  const vx = vF * fx + vL * rx
+  const vz = vF * fz + vL * rz
 
   const moved = resolveHorizontal(
     car.x + vx * dt,
@@ -278,8 +263,6 @@ function stepPlane(
   let airborne = !wasGrounded
 
   if (wasGrounded) {
-    const fx = Math.cos(heading)
-    const fz = Math.sin(heading)
     const vfNow = moved.vx * fx + moved.vz * fz
     if (vfNow >= PLANE_LIFT_SPEED && lift >= 0) {
       // Lift off: a kick of at least 2 m/s, stronger with climb input.

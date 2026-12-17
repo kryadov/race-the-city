@@ -133,7 +133,7 @@ describe('stepFlight — plane', () => {
     expect(stalled.vy).toBeLessThan(-0.5)
 
     // Hard descent past PLANE_LAND_MAX_VY bounces instead of sticking.
-    const hard = stepFlight(
+    let hard = stepFlight(
       { ...createCar(), y: 0.1, vx: 30, vy: -20 },
       { ...noInput, lift: -1 },
       0.1,
@@ -144,6 +144,10 @@ describe('stepFlight — plane', () => {
       air,
     )
     expect(hard.y).toBe(0)
+    expect(hard.vy).toBeGreaterThan(0)
+    // The bounce survives the next frame (was not discarded by the grounded branch).
+    hard = stepFlight(hard, noInput, 0.1, grid, flat, VEHICLES.plane, 'plane', air)
+    expect(hard.y).toBeGreaterThan(0)
     expect(hard.vy).toBeGreaterThan(0)
   })
 })
