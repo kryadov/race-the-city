@@ -43,7 +43,7 @@ export function buildPlane(): THREE.Group {
   prop.add(box(0.08, 0.18, 2.0, 0x2b3542, 0, 0, 0)) // crossed blade along z
   g.add(prop)
 
-  g.add(light(3.35, 0.64, 0.36), light(3.35, 0.64, -0.36)) // nose lamps
+  g.add(light(3.6, 0.64, 0.36), light(3.6, 0.64, -0.36)) // nose lamps, proud of the cowl face (3.575)
   const rx = -3.0
   g.add(housingBar(0.95, 0.28, rx, 1.0, 0, -1))
   g.add(lens(REAR_LIGHT_MAT, 0.3, 0.18, rx, 1.0, 0.28, -1), lens(REAR_LIGHT_MAT, 0.3, 0.18, rx, 1.0, -0.28, -1))
@@ -100,7 +100,7 @@ export function buildHelicopter(): THREE.Group {
   g.add(tail)
 
   g.add(light(2.16, 1.15, 0.38), light(2.16, 1.15, -0.38)) // nose lamps
-  const rx = -0.98
+  const rx = -1.0
   g.add(housingBar(0.9, 0.24, rx, 1.45, 0, -1))
   g.add(lens(REAR_LIGHT_MAT, 0.28, 0.16, rx, 1.45, 0.25, -1), lens(REAR_LIGHT_MAT, 0.28, 0.16, rx, 1.45, -0.25, -1))
   g.add(lens(TURN_RIGHT_MAT, 0.16, 0.13, 2.15, 1.2, 0.45, 1), lens(TURN_LEFT_MAT, 0.16, 0.13, 2.15, 1.2, -0.45, 1))

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
 import { buildVehicleMesh } from '../../src/vehicle/model'
 import { buildPlane, buildHelicopter } from '../../src/vehicle/models/air'
+import { HEADLIGHT_MAT } from '../../src/vehicle/models/parts'
 import { VEHICLE_TYPES, HOVERS, FLIES } from '../../src/vehicle/vehicles'
 
 /** World-space y of a model's wheel axle (all four sit at the same height here). */
@@ -46,6 +47,20 @@ describe('buildVehicleMesh', () => {
       if ((o.userData as { spinX?: boolean }).spinX) prop++
     })
     expect(prop, 'one spinning prop group').toBeGreaterThan(0)
+  })
+
+  it('stands the plane nose lamps proud of the cowl face', () => {
+    // The nose cowl front face is at x = 3.575; a lamp sphere buried inside it
+    // leaves the plane with no visible headlights at night.
+    let lamps = 0
+    buildPlane().traverse((o) => {
+      if (!(o instanceof THREE.Mesh) || o.material !== HEADLIGHT_MAT) return
+      lamps++
+      o.geometry.computeBoundingSphere()
+      const r = o.geometry.boundingSphere?.radius ?? 0
+      expect(o.position.x + r, 'lamp front clears the cowl').toBeGreaterThan(3.575 + 0.02)
+    })
+    expect(lamps).toBeGreaterThan(0)
   })
 
   it('gives the helicopter a spinning main rotor and tail rotor', () => {
