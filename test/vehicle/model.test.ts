@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
 import { buildVehicleMesh } from '../../src/vehicle/model'
-import { VEHICLE_TYPES, HOVERS } from '../../src/vehicle/vehicles'
+import { buildPlane, buildHelicopter } from '../../src/vehicle/models/air'
+import { VEHICLE_TYPES, HOVERS, FLIES } from '../../src/vehicle/vehicles'
 
 /** World-space y of a model's wheel axle (all four sit at the same height here). */
 function axleHeight(type: (typeof VEHICLE_TYPES)[number]): number {
@@ -33,10 +34,36 @@ describe('buildVehicleMesh', () => {
     expect(wheels).toHaveLength(4)
   })
 
+  it('registers a builder for every vehicle type', () => {
+    for (const type of VEHICLE_TYPES) {
+      expect(buildVehicleMesh(type), type).toBeInstanceOf(THREE.Group)
+    }
+  })
+
+  it('gives the plane a spinning prop', () => {
+    let prop = 0
+    buildPlane().traverse((o) => {
+      if ((o.userData as { spinX?: boolean }).spinX) prop++
+    })
+    expect(prop, 'one spinning prop group').toBeGreaterThan(0)
+  })
+
+  it('gives the helicopter a spinning main rotor and tail rotor', () => {
+    let spinY = 0
+    let spinZ = 0
+    buildHelicopter().traverse((o) => {
+      const d = o.userData as { spinY?: boolean; spinZ?: boolean }
+      if (d.spinY) spinY++
+      if (d.spinZ) spinZ++
+    })
+    expect(spinY, 'one main rotor').toBe(1)
+    expect(spinZ, 'one tail rotor').toBe(1)
+  })
+
   it('gives every wheeled vehicle spinnable wheels', () => {
     // syncCamera spins anything tagged wheelRadius; without the tag a model looks frozen.
     for (const type of VEHICLE_TYPES) {
-      if (HOVERS[type]) continue // floats — no wheels by design
+      if (HOVERS[type] || FLIES[type]) continue // floats/flies — no wheels by design
       let wheels = 0
       buildVehicleMesh(type).traverse((o) => {
         if ((o.userData as { wheelRadius?: number }).wheelRadius) wheels++
@@ -49,7 +76,7 @@ describe('buildVehicleMesh', () => {
     // tracked runs on tracks and the roller articulates its frame; neither yaws a wheel
     const noSteer = new Set(['hover', 'tracked', 'roller'])
     for (const type of VEHICLE_TYPES) {
-      if (noSteer.has(type)) continue
+      if (noSteer.has(type) || FLIES[type]) continue
       let steered = 0
       buildVehicleMesh(type).traverse((o) => {
         if ((o.userData as { steers?: boolean }).steers) steered++
@@ -101,7 +128,7 @@ describe('buildVehicleMesh', () => {
   it('never tags a rotor spin on a wheeled vehicle', () => {
     // the rotor whirl is the helicopter's alone; a car with a spinning box is a bug
     for (const type of VEHICLE_TYPES) {
-      if (HOVERS[type]) continue
+      if (HOVERS[type] || FLIES[type]) continue
       buildVehicleMesh(type).traverse((o) => {
         const d = o.userData as { spinY?: boolean; spinZ?: boolean }
         expect(d.spinY, type).toBeFalsy()

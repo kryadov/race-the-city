@@ -63,6 +63,7 @@ const RACE: EngineProfile = { base: 90, range: 470, wave: 'sawtooth', cutoff: 32
 const SMALL: EngineProfile = { base: 42, range: 120, wave: 'square', cutoff: 150, gain: 0.7 }
 const ELECTRIC: EngineProfile = { base: 160, range: 340, wave: 'triangle', cutoff: 900, gain: 0.5 }
 const TURBINE: EngineProfile = { base: 120, range: 260, wave: 'triangle', cutoff: 600, gain: 0.75 }
+const HELI: EngineProfile = { base: 85, range: 140, wave: 'triangle', cutoff: 420, gain: 0.7 }
 
 /**
  * Engine character per vehicle. A tiller and a formula car both ran the same
@@ -75,6 +76,8 @@ const ENGINES: Partial<Record<VehicleType, EngineProfile>> = {
   motorbike: { base: 70, range: 330, wave: 'sawtooth', cutoff: 240, gain: 0.9 },
   ev: ELECTRIC,
   hover: TURBINE,
+  plane: TURBINE,
+  helicopter: HELI,
   truck: DIESEL,
   lorry: DIESEL,
   bus: DIESEL,

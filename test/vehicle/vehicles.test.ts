@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { VEHICLE_TYPES, VEHICLE_GROUPS, VEHICLES } from '../../src/vehicle/vehicles'
+import { VEHICLE_TYPES, VEHICLE_GROUPS, VEHICLES, FLIES } from '../../src/vehicle/vehicles'
 
 describe('vehicle groups', () => {
   it('covers every type exactly once', () => {
@@ -17,6 +17,17 @@ describe('vehicle groups', () => {
 
   it('includes the requested car-family types', () => {
     for (const t of ['retro', 'ev', 'minivan', 'jeep']) expect(VEHICLE_TYPES).toContain(t)
+  })
+
+  it('exposes plane and helicopter in the air group with specs and flight kinds', () => {
+    expect(VEHICLE_TYPES).toContain('plane')
+    expect(VEHICLE_TYPES).toContain('helicopter')
+    const air = VEHICLE_GROUPS.find((g) => g.key === 'vehGroup.air')
+    expect(air?.types).toEqual(['plane', 'helicopter'])
+    expect(FLIES.plane).toBe('plane')
+    expect(FLIES.helicopter).toBe('helicopter')
+    expect(FLIES.car).toBeUndefined()
+    for (const k of ['plane', 'helicopter'] as const) expect(VEHICLES[k].key).toBe(k)
   })
 
   it('puts the jeep in the cars group exactly once', () => {

@@ -129,6 +129,7 @@ const VEHICLE_EMOJI: Record<VehicleType, string> = {
   jeep: '🛻', pickup: '🛻', police: '🚓', tanker: '🛢', ambulance: '🚑', firetruck: '🚒',
   crane: '🏗', roller: '🛞', combine: '🌾', tiller: '⚙',
   tracked: '⛰', hover: '🛸',
+  plane: '✈', helicopter: '🚁',
 }
 const ALL_VEHICLES = Object.keys(VEHICLE_EMOJI) as VehicleType[]
 

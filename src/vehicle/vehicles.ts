@@ -2,7 +2,7 @@ export type VehicleType =
   | 'car' | 'truck' | 'sports' | 'motorbike' | 'bus' | 'racecar' | 'tractor' | 'lorry' | 'cabrio'
   | 'retro' | 'ev' | 'minivan' | 'jeep' | 'pickup' | 'police' | 'tanker' | 'ambulance' | 'firetruck'
   | 'crane' | 'roller' | 'combine' | 'tiller'
-  | 'tracked' | 'hover'
+  | 'tracked' | 'hover' | 'plane' | 'helicopter'
 
 export const VEHICLE_TYPES: readonly VehicleType[] = [
   'car',
@@ -29,6 +29,8 @@ export const VEHICLE_TYPES: readonly VehicleType[] = [
   'tiller',
   'tracked',
   'hover',
+  'plane',
+  'helicopter',
 ]
 
 /**
@@ -40,7 +42,14 @@ export const VEHICLE_GROUPS: readonly { key: string; types: readonly VehicleType
   { key: 'vehGroup.trucks', types: ['truck', 'lorry', 'bus', 'tanker', 'ambulance', 'firetruck'] },
   { key: 'vehGroup.special', types: ['tractor', 'crane', 'roller', 'combine', 'tiller'] },
   { key: 'vehGroup.exotic', types: ['motorbike', 'tracked', 'hover'] },
+  { key: 'vehGroup.air', types: ['plane', 'helicopter'] },
 ]
+
+/** Aircraft that fly instead of driving on the ground. */
+export type FlightKind = 'plane' | 'helicopter'
+
+/** Which vehicle types are aircraft, and what kind of flight model they use. */
+export const FLIES: Partial<Record<VehicleType, FlightKind>> = { plane: 'plane', helicopter: 'helicopter' }
 
 /** Vehicles that bank into corners (only the bike leans). */
 export const LEANS: Partial<Record<VehicleType, boolean>> = { motorbike: true }
@@ -300,5 +309,15 @@ export const VEHICLES: Record<VehicleType, VehicleSpec> = {
   hover: {
     key: 'hover', accel: 85, brakeAccel: 40, dragForward: 1.6, gripLateral: 1.2,
     turnRate: 2.6, turnSpeedRef: 6, maxSpeed: 46, maxReverse: 14, radius: 1.3,
+  },
+  // A light aircraft: fast and eager on the straight, wide turns at speed, long roll-out.
+  plane: {
+    key: 'plane', accel: 55, brakeAccel: 40, dragForward: 0.55, gripLateral: 3,
+    turnRate: 1.1, turnSpeedRef: 30, maxSpeed: 90, maxReverse: 6, radius: 4.5,
+  },
+  // A helicopter: unhurried forward pace, but it can hover-turn almost on a coin.
+  helicopter: {
+    key: 'helicopter', accel: 26, brakeAccel: 30, dragForward: 1.4, gripLateral: 4,
+    turnRate: 2.2, turnSpeedRef: 8, maxSpeed: 48, maxReverse: 14, radius: 2.6,
   },
 }

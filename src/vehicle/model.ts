@@ -4,6 +4,7 @@ import { buildCar, buildSports, buildRaceCar, buildCabrio, buildRetro, buildEv, 
 import { buildTruck, buildBus, buildLorry, buildTanker, buildAmbulance, buildFiretruck } from './models/trucks'
 import { buildTractor, buildCrane, buildRoller, buildCombine, buildTiller } from './models/special'
 import { buildMotorbike, buildTracked, buildHover } from './models/exotic'
+import { buildPlane, buildHelicopter } from './models/air'
 import { REAR_LIGHT_MAT } from './models/parts'
 
 export {
@@ -36,6 +37,8 @@ const STOP_STYLE: Record<VehicleType, { color: number; emissive: number }> = {
   tiller: { color: 0x5a0e00, emissive: 0xff3c00 },
   tracked: { color: 0x3a2400, emissive: 0xff7a00 },
   hover: { color: 0x003a4a, emissive: 0x00e5ff },
+  plane: { color: 0x5a2414, emissive: 0xffb07a }, // warm red/white lamp
+  helicopter: { color: 0x003a4a, emissive: 0x00e5ff }, // cyan-ish
 }
 
 const BUILDERS: Record<VehicleType, () => THREE.Group> = {
@@ -63,6 +66,8 @@ const BUILDERS: Record<VehicleType, () => THREE.Group> = {
   tiller: buildTiller,
   tracked: buildTracked,
   hover: buildHover,
+  plane: buildPlane,
+  helicopter: buildHelicopter,
 }
 
 export function buildVehicleMesh(type: VehicleType): THREE.Group {
