@@ -27,6 +27,11 @@ export interface CarState {
    */
   tumble?: number
   tumbleRate?: number
+  /**
+   * Visual bank for aircraft; ground cars leave it 0/undefined. Positive =
+   * right bank, matching the bike lean convention and `syncCamera`'s roll.
+   */
+  bank?: number
 }
 export interface CarInput {
   throttle: number
