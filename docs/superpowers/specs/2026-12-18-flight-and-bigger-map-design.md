@@ -140,15 +140,13 @@ altitude, vertical speed, throttle, `airborne`/`grounded` flavour. A pure
   clamp preserving tangential speed, ceiling clamp.
 - **State sync:** `main.ts` calls `stepFlight` instead of `stepCar` for `FLIES[vehicle]`;
   movers collision (`hazards`) and HAZARD_CLEAR still apply based on altitude; odometer and
-  HUD use ground speed. Fuel/nitro/pickups: aircraft ignore fuel drain and nitro bottles
-  while airborne (still collectible on the ground is unnecessary; skip pickups for
-  aircraft). Autopilot/attract, demo, replay and modes that assume a ground car (taxi,
-  trial, race, chase, excursion, arcade pickups, cops) are disabled while a flying vehicle
-  is selected — picker switching back to a car re-enables the current mode's behaviour as
-  before.
-- **Session:** save altitude/pitch/flight state too; on reload in a flying vehicle restore
-  it (clamped inside bounds and below ceiling). On city switch the aircraft starts on the
-  ground at the start pose.
+  HUD use ground speed. Fuel/nitro/pickups: aircraft ignore fuel drain and nitro bottles;
+  all pickups are skipped for aircraft. Autopilot, replay and modes that assume a ground
+  car (taxi, trial, race, chase, excursion, arcade pickups, cops) stay off while a flying
+  vehicle is selected (see "Selecting an aircraft" above).
+- **Session:** save the vehicle type plus altitude/pitch/flight state; on reload in a
+  flying vehicle restore it (clamped inside bounds and below the ceiling). On city switch
+  the aircraft spawns as described above.
 
 ### Camera, HUD, animation
 
@@ -170,12 +168,41 @@ altitude, vertical speed, throttle, `airborne`/`grounded` flavour. A pure
   - **Hard edge** at existing `EDGE_HARD` (990): position clamped; outward velocity
     component removed, tangential kept and slightly preserved — you skim along the edge
     until you turn inward. Never zero total velocity, never reflect/teleport.
-  - **Ceiling** ≈ 220 m above ground (or absolute max relative to local terrain): soft
-    approach + hard clamp on vertical speed; aircraft stays inside the mist wall.
-- Mist wall raised for flight: veil tall enough to cover the ceiling (top above max
-  altitude), amber marker band extended up to flight altitude, so the edge reads as a
+  - **Ceiling** — a constant per city (not wobbling with terrain under the plane):
+    `ceilingY = max(maxTerrain + 220, tallestRoof + 40) + margin`. Soft approach + hard
+    clamp on vertical speed. Every city's tallest tower is therefore flyable over, and
+    hill cities still have a sane ceiling. The builder computes it once at world build
+    from the provider and building tops; the mist wall is sized from it per city.
+- Mist wall raised for flight: veil tall enough to cover the ceiling (top above the
+  ceiling), amber marker band extended up to flight altitude, so the edge reads as a
   deliberate boundary from above; unchanged look at ground level as much as possible.
 - Bounds constants derived from the world size (radius) rather than loose literal 1000s.
+
+### Selecting an aircraft, modes and spawn (decisions)
+
+- **Modes are ground-only.** Selecting `plane` or `helicopter` forces `mode` to `free`:
+  any taxi/trial/race/chase/excursion HUD and timers hide, and the mode picker is shown
+  disabled (greyed, Free active) while an aircraft is selected on the start screen or
+  live. Picking a ground car from the picker restores the mode picker; the session stays
+  in `free` (the old mode is not resurrected). Arcade car pickups stay disabled for
+  aircraft, so the way back to a car is the menu picker.
+- **Attract backdrop always drives a ground car.** On the start screen the idle demo
+  ignores the aircraft pick for the backdrop (autopilot cannot fly); the picker merely
+  records what the player will play once Play is pressed. Entering play with an aircraft
+  selected drops the demo and spawns the aircraft as below.
+- **Spawn points:**
+  - Selecting an aircraft mid-session swaps at the current x/z/heading, but with
+    guaranteed clearance: the helicopter appears hovering ~10 m up (raised further if a
+    roof is under the spot); the plane appears in clear air ~60 m up above the spot
+    (raised above any roof), zero initial speed. Never inside a collider.
+  - A fresh city (or a reset location) entered with `plane` selected starts the plane in
+    clear air ~60 m above the start pose on its heading; `helicopter` starts on the
+    ground at the start pose, ready to lift off. `helicopter` can also land and re-take
+    off anywhere; `plane` lands and can lift off again from wherever it lands.
+- **Session persists the vehicle.** The saved session gains the selected `VehicleType`
+  (and for aircraft the altitude/pose needed to resume); reloading resumes in that
+  vehicle. Old saves without the field fall back to `car`. The picker preference is not
+  persisted separately — a fresh boot still defaults to `car` when there is no session.
 
 ## Phase 2 — Bigger map (1.5× default, 2× adaptive)
 
