@@ -82,6 +82,23 @@ describe('createTileCuller', () => {
     expect(far.visible).toBe(false)
   })
 
+  it('keeps a large tile visible while its near edge is within cullDist', () => {
+    // 600 m wide: radius ~520 m, so the centre at z=1100 is beyond the 950 m
+    // cull distance but the near edge (~580 m) is well inside it.
+    const large = meshAt(0, 0, 1100, 600)
+    const culler = createTileCuller([large])
+    culler.update(cameraLookingPlusZ())
+    expect(large.visible).toBe(true)
+  })
+
+  it('hides a large tile whose near edge is also beyond cullDist', () => {
+    // Centre 1600, radius ~520 → near edge ~1080 m, past the 950 m cull.
+    const large = meshAt(0, 0, 1600, 600)
+    const culler = createTileCuller([large])
+    culler.update(cameraLookingPlusZ())
+    expect(large.visible).toBe(false)
+  })
+
   it('re-shows a tile when the camera turns back toward it', () => {
     const mesh = meshAt(0, 0, 100)
     const cam = cameraLookingPlusZ()

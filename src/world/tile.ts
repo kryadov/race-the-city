@@ -91,9 +91,11 @@ function boundsOf(object: THREE.Object3D): THREE.Sphere {
 
 /**
  * Build a per-frame tile culler. A tile is visible only when its bounds are
- * inside the camera frustum AND its centre is within `cullDist` metres of the
- * camera: tiles behind the camera are hidden even when close, and far tiles
- * are rejected by a squared-distance test before touching the frustum.
+ * inside the camera frustum AND its nearest edge is within `cullDist` metres of
+ * the camera (centre distance minus the bounds radius, so a large tile or a big
+ * single-mesh lake stays visible while any part of it is in range): tiles
+ * behind the camera are hidden even when close, and far tiles are rejected by
+ * a squared-distance test before touching the frustum.
  */
 export function createTileCuller(tiles: THREE.Object3D[], cullDist = 950): TileCuller {
   const entries: TileEntry[] = tiles.map((object) => ({ object, sphere: boundsOf(object) }))
@@ -106,12 +108,14 @@ export function createTileCuller(tiles: THREE.Object3D[], cullDist = 950): TileC
       projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
       frustum.setFromProjectionMatrix(projScreen)
       const cam = camera.position
-      const limSq = dist * dist
       for (const { object, sphere } of entries) {
         const dx = sphere.center.x - cam.x
         const dy = sphere.center.y - cam.y
         const dz = sphere.center.z - cam.z
-        const nearEnough = dx * dx + dy * dy + dz * dz <= limSq
+        // Nearest point of the bounds, not the centre: a 500 m tile or a large
+        // single-mesh lake stays visible while its near edge is within range.
+        const reach = dist + sphere.radius
+        const nearEnough = dx * dx + dy * dy + dz * dz <= reach * reach
         object.visible = nearEnough && frustum.intersectsSphere(sphere)
       }
     },

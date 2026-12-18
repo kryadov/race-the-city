@@ -145,6 +145,7 @@ import { buildInfill } from '../world/infill'
 import { buildPoiMarkers } from '../world/poiMarkers'
 import { buildSea } from '../world/sea'
 import { rectBounds, confineToBounds } from '../world/bounds'
+import { createTileCuller, type TileCuller } from '../world/tile'
 import { airspaceFor, type Airspace } from '../world/airBounds'
 import { createMistWall, type MistWall } from '../world/mistWall'
 import { SpatialGrid } from '../physics/grid'
@@ -440,6 +441,10 @@ const pause = createPauseButton(ui, (paused) => {
 })
 
 let worldGroup: import('three').Object3D[] = []
+// Per-city culler for the ~500 m world tiles (`userData.tile`). Rebuilt after
+// each city's world is assembled; declared above loadCity to stay clear of the
+// module-scope temporal dead zone.
+let tileCuller: TileCuller | null = null
 let roadDetailMesh: import('three').Object3D | null = null
 let facades: import('../world/facade').FacadeMaterials | null = null
 let tunnelSegs: { ax: number; az: number; bx: number; bz: number; r2: number }[] = []
@@ -654,7 +659,9 @@ async function loadCity(query: string): Promise<void> {
     provider = griddedProvider(dem, RADIUS, GROUND_SEGMENTS)
     loading.show(t('loading.build'), 0.85)
 
-    // clear previous world (and free its GPU resources)
+    // clear previous world (and free its GPU resources; traversal covers tile
+    // meshes nested inside layer groups, including shared-material tiles)
+    tileCuller = null
     for (const obj of worldGroup) {
       stage.scene.remove(obj)
       obj.traverse((o) => {
@@ -767,6 +774,17 @@ async function loadCity(query: string): Promise<void> {
       stage.scene.add(obj)
       worldGroup.push(obj)
     }
+    // Tile culling: collect every world mesh tagged `userData.tile` (nested
+    // inside the layer groups above) and build this city's culler. Only tiles
+    // are toggled per frame; layer roots keep their own visibility (road detail
+    // setting, neon hiding buildings/roads) untouched.
+    const tileObjects: THREE.Object3D[] = []
+    for (const root of worldGroup) {
+      root.traverse((o) => {
+        if (o.userData.tile === true) tileObjects.push(o)
+      })
+    }
+    tileCuller = createTileCuller(tileObjects)
     // Standing crop over the farmland fields — mown to stubble where the combine
     // drives. Built before setWorld so its materials are registered for the neon
     // flip (it is static world, not a tagged mover). Disposed + rebuilt per city so
@@ -1448,6 +1466,7 @@ async function loadCity(query: string): Promise<void> {
           taxi.enabled() ? (taxi.state().phase === 'toPickup' ? '#39e07a' : '#ffb020') : chase.enabled() ? '#ff5040' : undefined,
         )
         roadLabels.update(stage.camera, car.x, car.z)
+        tileCuller?.update(stage.camera)
         stage.renderer.render(stage.scene, stage.camera)
       })
     }
