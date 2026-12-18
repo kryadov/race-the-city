@@ -5,6 +5,7 @@ import { BAY_W, createFacadeMaterials, type FacadeMaterials } from './facade'
 import { facadeUVs, storeysIn } from './facadeUv'
 import { buildEntrances } from './entrances'
 import { snowed } from './ground'
+import { tileKeyOfPoints } from './tile'
 import { pointInPolygon } from '../physics/collide'
 
 // A tight range of warm stones. Neighbours should read apart without the street
@@ -293,19 +294,23 @@ function buildShopfronts(buildings: Building[], provider: ElevationProvider): TH
 
 /**
  * Extrudes each footprint from its ground level up by its height, and merges the
- * lot into one mesh per building class.
+ * lot into one mesh per building class and spatial tile.
  *
  * A mesh each meant a draw call each — around 470 for a couple of kilometres of
  * central St Petersburg, and again for the shadow pass. Merging costs nothing
  * visually: every building's geometry is already baked in world space with an
  * identity transform, its colour lives in a vertex attribute and its facade in
  * the UVs, so the only thing a separate mesh was buying was the draw call.
+ * Slicing those merged batches by ~500 m tile (`userData.tile`) lets the tile
+ * culler hide everything off-screen without touching the buildings themselves;
+ * all tiles of a class still share its one facade material.
  *
  * The UVs must be laid before merging: facadeUVs tells roof from wall by the
  * extrude groups, and merging throws those away.
  *
- * Returns the merged group, the flat footprints for the physics grid, and the
- * facade materials so the caller can light the windows and dispose them.
+ * Returns the merged group, the flat footprints for the physics grid (input
+ * order, never reordered by tiling), and the facade materials so the caller can
+ * light the windows and dispose them.
  */
 export function buildBuildings(
   buildings: Building[],
@@ -322,7 +327,8 @@ export function buildBuildings(
   const roof = new THREE.Color()
   // Six materials for the whole city, one per class, rather than one each.
   const facades = createFacadeMaterials()
-  const batches = new Map<BuildingKind, Batch>()
+  // One batch per class per 500 m tile, all sharing the class's material.
+  const batches = new Map<string, { kind: BuildingKind; batch: Batch }>()
 
   for (const b of buildings) {
     if (b.footprint.length < 3) continue
@@ -361,18 +367,24 @@ export function buildBuildings(
     // floor, so the roof never slices a window row and no row starts underground.
     facadeUVs(geo, max, b.height)
 
-    let batch = batches.get(b.kind)
-    if (!batch) {
-      batch = newBatch()
-      batches.set(b.kind, batch)
+    const key = `${b.kind}|${tileKeyOfPoints(b.footprint)}`
+    let entry = batches.get(key)
+    if (!entry) {
+      entry = { kind: b.kind, batch: newBatch() }
+      batches.set(key, entry)
     }
-    appendTo(batch, geo)
+    appendTo(entry.batch, geo)
     geo.dispose() // its vertices live in the batch now
     footprints.push(b.footprint)
     tops.push(max + b.height)
   }
 
-  for (const [kind, batch] of batches) group.add(batchMesh(batch, facades.of(kind)))
+  for (const { kind, batch } of batches.values()) {
+    const tileMesh = batchMesh(batch, facades.of(kind))
+    tileMesh.geometry.computeBoundingSphere()
+    tileMesh.userData.tile = true
+    group.add(tileMesh)
+  }
 
   // Doors and signs for every building in two instanced draws.
   group.add(buildEntrances(buildings, provider))

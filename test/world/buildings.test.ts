@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest'
 import * as THREE from 'three'
 import { buildBuildings, groundStats } from '../../src/world/buildings'
+import { tileIndex } from '../../src/world/tile'
 import type { Building, Vec2 } from '../../src/geo/types'
 
 // buildBuildings draws its facades on a canvas node hasn't got; a tiny stub is
@@ -35,6 +36,33 @@ const shopfront = (root: THREE.Object3D): THREE.InstancedMesh | undefined => {
     if (c.name === 'shopfronts') sf = c as THREE.InstancedMesh
   })
   return sf
+}
+
+/** A plain rectangular building of a given class seated at (x, z). */
+const boxAt = (x: number, z: number, kind: Building['kind'] = 'house', height = 9): Building => ({
+  footprint: [v(x, z), v(x + 12, z), v(x + 12, z + 8), v(x, z + 8)],
+  height,
+  kind,
+})
+
+/** Wall meshes that belong to a spatial tile. */
+const tileMeshes = (root: THREE.Object3D): THREE.Mesh[] => {
+  const out: THREE.Mesh[] = []
+  root.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh && o.userData.tile === true) out.push(o as THREE.Mesh)
+  })
+  return out
+}
+
+/** Vertices in the merged wall batches (not the instanced doors/signs/fronts). */
+const wallVertices = (root: THREE.Object3D): number => {
+  let n = 0
+  root.traverse((o) => {
+    if ((o as THREE.InstancedMesh).isInstancedMesh) return
+    const pos = (o as THREE.Mesh).geometry?.attributes?.position
+    if (pos) n += pos.count
+  })
+  return n
 }
 
 describe('groundStats', () => {
@@ -104,5 +132,65 @@ describe('roof snow', () => {
     const snowy = buildBuildings([box('office')], flat, 0.6)
     expect(snowy.tops).toEqual(bare.tops)
     expect(snowy.footprints.length).toBe(bare.footprints.length)
+  })
+})
+
+describe('building tiling', () => {
+  it('splits buildings in distant tiles into separately bounded tile meshes', () => {
+    const { mesh, facades } = buildBuildings([boxAt(0, 0), boxAt(1200, 0)], flat)
+    const tiles = tileMeshes(mesh)
+    expect(tiles).toHaveLength(2)
+
+    const keys = tiles.map((m) => {
+      expect(m.userData.tile).toBe(true)
+      const s = m.geometry.boundingSphere
+      expect(s, 'tile geometry should carry a computed bounding sphere').not.toBeNull()
+      expect(s!.radius).toBeLessThan(600)
+      return tileIndex(s!.center.x, s!.center.z)
+    })
+    expect(new Set(keys)).toEqual(new Set(['0:0', '2:0']))
+
+    // Both tiles share the same facade material for their class.
+    for (const m of tiles) expect(m.material).toBe(facades.of('house'))
+  })
+
+  it('loses no geometry when a class is split across tiles', () => {
+    // Same two buildings far apart (two batches) vs. stood right next to each
+    // other (one batch): the merged vertex count must be the same.
+    const apart = buildBuildings([boxAt(0, 0), boxAt(1200, 0)], flat)
+    const colocated = buildBuildings([boxAt(0, 0), boxAt(30, 0)], flat)
+    expect(tileMeshes(colocated.mesh)).toHaveLength(1)
+    expect(wallVertices(apart.mesh)).toBe(wallVertices(colocated.mesh))
+  })
+
+  it('keeps each class on its own material across tiles', () => {
+    const { mesh, facades } = buildBuildings([boxAt(0, 0, 'house'), boxAt(1200, 0, 'retail')], flat)
+    const tiles = tileMeshes(mesh)
+    expect(tiles).toHaveLength(2)
+    for (const m of tiles) {
+      const s = m.geometry.boundingSphere!
+      const key = tileIndex(s.center.x, s.center.z)
+      expect(m.material).toBe(key === '0:0' ? facades.of('house') : facades.of('retail'))
+    }
+  })
+
+  it('keeps footprints and tops aligned to input order across tiles', () => {
+    const first = boxAt(1200, 0, 'office', 14)
+    const second = boxAt(0, 0, 'apartments', 21)
+    const { footprints, tops } = buildBuildings([first, second], flat)
+    expect(footprints).toHaveLength(2)
+    expect(footprints[0]).toBe(first.footprint)
+    expect(footprints[1]).toBe(second.footprint)
+    expect(tops).toEqual([14, 21])
+  })
+
+  it('tags every wall batch as a tile, even in a single-tile city', () => {
+    const { mesh } = buildBuildings([box('house'), box('retail')], flat)
+    const tiles = tileMeshes(mesh)
+    expect(tiles).toHaveLength(2)
+    for (const m of tiles) {
+      expect(m.geometry.boundingSphere).not.toBeNull()
+      expect(m.geometry.boundingSphere!.radius).toBeGreaterThan(0)
+    }
   })
 })

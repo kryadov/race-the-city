@@ -3,6 +3,7 @@ import * as THREE from 'three'
 import { buildBuildings } from '../../src/world/buildings'
 import { storeysIn } from '../../src/world/facadeUv'
 import { ROOF_UV, STOREYS_PER_TILE } from '../../src/world/facade'
+import { tileKeyOfPoints } from '../../src/world/tile'
 import type { Building, BuildingKind, Vec2 } from '../../src/geo/types'
 
 /**
@@ -46,11 +47,19 @@ const drawCalls = (o: THREE.Object3D): number => {
 }
 
 describe('building batching', () => {
-  it('draws a city in a handful of calls, not one per building', () => {
+  it('draws a city in a handful of calls per tile and class, not one per building', () => {
     // ~470 buildings in 2km of central St Petersburg was ~470 draw calls, and
-    // again for the shadow pass.
-    const { mesh } = buildBuildings(city(300), flat)
-    expect(drawCalls(mesh), '300 buildings should not cost 300 draws').toBeLessThan(12)
+    // again for the shadow pass. Buildings are now merged per class AND per
+    // 500 m tile (for culling), so 300 buildings strung over 6 km cost one
+    // mesh per tile × class — not 300.
+    const buildings = city(300)
+    const { mesh } = buildBuildings(buildings, flat)
+    const tiles = new Set(buildings.map((b) => tileKeyOfPoints(b.footprint))).size
+    const kinds = new Set(buildings.map((b) => b.kind)).size
+    const draws = drawCalls(mesh)
+    expect(draws, '300 buildings should not cost 300 draws').toBeLessThan(buildings.length)
+    // Wall tiles plus the shared instanced doors/handles/signs/shopfronts.
+    expect(draws).toBeLessThanOrEqual(tiles * kinds + 4)
   })
 
   it('keeps every buildings geometry', () => {
