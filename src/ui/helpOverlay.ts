@@ -6,7 +6,7 @@ const KEYS: readonly { keys: string; label: string }[] = [
   { keys: 'W ↑', label: 'help.throttle' },
   { keys: 'S ↓', label: 'help.reverse' },
   { keys: 'A D ← →', label: 'help.steer' },
-  { keys: 'Space', label: 'help.brake' },
+  { keys: 'Space', label: 'help.brake' }, // label reads "Handbrake (cars)" so the aircraft Space row is unambiguous
   { keys: 'W S', label: 'help.flightThrottle' },
   { keys: 'A D', label: 'help.flightSteer' },
   { keys: 'Space', label: 'help.climb' },

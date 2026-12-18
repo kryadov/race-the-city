@@ -7,11 +7,11 @@ you play-test that version.
 > (see AGENTS.md). The recent entries carry a "what to look for" so a new feature is easy to find.
 
 ## v0.150.0 — flight: plane and helicopter
-- **Two new aircraft, a ✈ plane and a 🚁 helicopter, in the picker's new Air group.** On the
-  ground the controls are the ones you know — **W/S** throttle forward and back, **A/D** steer
-  (the plane banks into turns) and **Space** handbrake; in the air **Space** climbs / pitches the
-  nose up and **Shift** or **C** descend / pitches the nose down. Touch devices get a pair of
-  ▲/▼ lift buttons above the pedals. The `?` controls card now lists the flight keys too.
+- **Two new aircraft, a ✈ plane and a 🚁 helicopter, in the picker's new Air group.** **W/S**
+  throttle forward and back, **A/D** steer (the plane banks into turns), and **Space** climbs /
+  pitches the nose up (for a car Space is still the handbrake); **Shift** or **C** descends /
+  pitches the nose down. Touch devices have a pair of ▲/▼ climb/descend buttons above the pedals.
+  The `?` controls card now lists the flight keys too.
 - **Take off and land anywhere** — grass, streets, bridge decks and rooftops. The helicopter
   hovers, yaws on the spot and settles straight down onto a roof; the plane needs forward speed
   to lift off, sinks if you slow below lift speed, and bounces if you hit the ground too hard.

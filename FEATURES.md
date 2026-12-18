@@ -36,8 +36,7 @@ keyboard layout (Cyrillic, AZERTY, …), not just QWERTY.
 **Fly (keyboard)** — pick the **Plane** or **Helicopter** under **Air**:
 - **W / ↑** — throttle forward · **S / ↓** — throttle back / brake
 - **A / ←** — yaw left · **D / →** — yaw right (the plane banks into turns)
-- **Space** — climb (helicopter) / pitch nose-up (plane) — on the ground it still works as the
-  handbrake
+- **Space** — climb (helicopter) / pitch nose-up (plane) — for a car, Space is still the handbrake
 - **Shift / C** — descend (helicopter) / pitch nose-down (plane)
 
 **View & UI**
@@ -46,8 +45,8 @@ keyboard layout (Cyrillic, AZERTY, …), not just QWERTY.
 - **Esc** — pause (or the ⏸ button); **⚙** — settings; **ℹ️ About** (with a ❤️ Support link);
   **?** — controls help overlay
 
-**Touch** — on-screen steering + pedals appear on touch devices; with an aircraft selected a pair
-of ▲/▼ lift buttons joins them for climb/descend.
+**Touch** — on-screen steering + pedals appear on touch devices, with a ▲/▼ climb/descend pair
+above the pedals (it is present in every vehicle and inert in a ground car).
 
 The camera is a chase cam that pulls in near buildings and inside tunnels, pitches on hills and
 banks in corners.
