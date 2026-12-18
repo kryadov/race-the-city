@@ -147,6 +147,8 @@ export function createHud(root: HTMLElement, initialUnits: Units = 'km'): Hud {
   let metres = 0
   let fuel = 1
   let altitudeM: number | null = null
+  let visible = true
+  let airWarnOn = false
   const box = document.createElement('div')
   box.style.cssText =
     `position:absolute;bottom:16px;left:16px;width:${DISPLAY}px;pointer-events:none;text-align:center;` +
@@ -302,11 +304,16 @@ export function createHud(root: HTMLElement, initialUnits: Units = 'km'): Hud {
       paint()
     },
     setAirWarning(on) {
-      airWarning.style.display = on ? 'block' : 'none'
+      airWarnOn = on
+      airWarning.style.display = visible && on ? 'block' : 'none'
     },
     setVisible(on) {
+      visible = on
       box.style.display = on ? 'block' : 'none'
       fuelBox.style.display = on ? 'flex' : 'none'
+      // The banner lives outside `box`, so hide/restore it with the rest of the
+      // HUD while remembering whether the air warning was on.
+      airWarning.style.display = on && airWarnOn ? 'block' : 'none'
     },
   }
 }
