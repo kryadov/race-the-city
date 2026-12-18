@@ -10,8 +10,8 @@ you play-test that version.
 - **A larger, adaptive city.** The map grows from ±1 km to **±1.5 km by default** and to **±2 km**
   where the built-up city keeps going around you; sparse villages and the demo stay at a compact
   ±1 km. A quick map probe picks the radius before loading, the choice is remembered per city,
-  and if the probe fails it falls back to 1.5 km. The edge, mist wall, bounds, pickups and minimap
-  all follow the new radius.
+  and if the probe fails it falls back to the 1 km baseline so a city cached at 1 km still loads
+  offline. The edge, mist wall, bounds, pickups and minimap all follow the new radius.
 - **Tiled world for speed.** Static layers (buildings, roads and road details, bridges, props,
   greenery, parked cars, furniture, parking, infill, water) are sliced into ~500 m tiles and
   culled by frustum and distance each frame, so the bigger map keeps frame time close to before.
