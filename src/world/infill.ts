@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Building, Road, Vec2 } from '../geo/types'
 import type { ElevationProvider } from '../terrain/provider'
 import { pointInPolygon } from '../physics/collide'
+import { tileBucket } from './tile'
 
 /**
  * Infill for the bare ground between buildings.
@@ -254,61 +255,81 @@ export function buildInfill(
 }
 
 function addBenches(group: THREE.Group, benches: Placed[], provider: ElevationProvider): void {
-  const n = benches.length
-  const frame = new THREE.InstancedMesh(benchFrameGeo(), matte(METAL), n)
-  const slats = new THREE.InstancedMesh(benchSlatGeo(), matte(WOOD), n)
-  frame.name = 'infill-bench-frame'
-  slats.name = 'infill-bench-slats'
-  // Spread across the whole city; keep every batch out of the frustum-cull so
-  // none blinks (three computes one bounding sphere for the lot).
-  frame.frustumCulled = false
-  slats.frustumCulled = false
-
+  // Shared across every tile's instanced batch.
+  const frameGeo = benchFrameGeo()
+  const slatGeo = benchSlatGeo()
+  const frameMat = matte(METAL)
+  const slatMat = matte(WOOD)
   const m = new THREE.Matrix4()
   const q = new THREE.Quaternion()
   const pos = new THREE.Vector3()
   const one = new THREE.Vector3(1, 1, 1)
-  for (let i = 0; i < n; i++) {
-    const b = benches[i]
+  const tiles = new Map<string, THREE.Matrix4[]>()
+  for (const b of benches) {
     q.setFromAxisAngle(UP, b.yaw)
     pos.set(b.x, provider.heightAt(b.x, b.z), b.z)
-    m.compose(pos, q, one)
-    frame.setMatrixAt(i, m)
-    slats.setMatrixAt(i, m)
+    tileBucket(tiles, b.x, b.z, () => []).push(m.compose(pos, q, one).clone())
   }
-  frame.instanceMatrix.needsUpdate = true
-  slats.instanceMatrix.needsUpdate = true
-  group.add(frame, slats)
+  for (const matrices of tiles.values()) {
+    const n = matrices.length
+    const frame = new THREE.InstancedMesh(frameGeo, frameMat, n)
+    const slats = new THREE.InstancedMesh(slatGeo, slatMat, n)
+    frame.name = 'infill-bench-frame'
+    slats.name = 'infill-bench-slats'
+    matrices.forEach((mat, i) => {
+      frame.setMatrixAt(i, mat)
+      slats.setMatrixAt(i, mat)
+    })
+    for (const im of [frame, slats]) {
+      im.instanceMatrix.needsUpdate = true
+      im.userData.tile = true
+      im.computeBoundingSphere()
+    }
+    group.add(frame, slats)
+  }
 }
 
 function addTrees(group: THREE.Group, spots: Vec2[], provider: ElevationProvider, rand: () => number): void {
-  const n = spots.length
-  // One instanced draw for every trunk, one for every crown — a simple low-poly
+  // One shared geometry + material per part across every tile; a simple low-poly
   // tree (greenery.ts owns the seasonal, latitude-aware ones; infill's are plain).
-  const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.3, 2, 5), matte(TRUNK), n)
-  const foliage = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1.6, 0), matte(LEAF), n)
-  trunk.name = 'infill-tree-trunk'
-  foliage.name = 'infill-tree-foliage'
-  trunk.frustumCulled = false
-  foliage.frustumCulled = false
+  const trunkGeo = new THREE.CylinderGeometry(0.22, 0.3, 2, 5)
+  const foliageGeo = new THREE.IcosahedronGeometry(1.6, 0)
+  const trunkMat = matte(TRUNK)
+  const foliageMat = matte(LEAF)
 
   const m = new THREE.Matrix4()
   const q = new THREE.Quaternion()
   const pos = new THREE.Vector3()
   const scl = new THREE.Vector3()
-  for (let i = 0; i < n; i++) {
+  const tiles = new Map<string, { trunk: THREE.Matrix4; foliage: THREE.Matrix4 }[]>()
+  for (const spot of spots) {
     const s = 0.7 + rand() * 0.7 // size variety, as in greenery.ts
-    const y = provider.heightAt(spots[i].x, spots[i].z)
+    const y = provider.heightAt(spot.x, spot.z)
     q.setFromAxisAngle(UP, rand() * Math.PI * 2)
     scl.set(s, s, s)
-    pos.set(spots[i].x, y + s, spots[i].z) // trunk (2 tall, centred) sits with its foot on the ground
-    trunk.setMatrixAt(i, m.compose(pos, q, scl))
-    pos.set(spots[i].x, y + 3.6 * s, spots[i].z) // crown atop the trunk (folY of greenery's broadleaf)
-    foliage.setMatrixAt(i, m.compose(pos, q, scl))
+    pos.set(spot.x, y + s, spot.z) // trunk (2 tall, centred) sits with its foot on the ground
+    const trunkMatrix = m.compose(pos, q, scl).clone()
+    pos.set(spot.x, y + 3.6 * s, spot.z) // crown atop the trunk (folY of greenery's broadleaf)
+    const foliageMatrix = m.compose(pos, q, scl).clone()
+    tileBucket(tiles, spot.x, spot.z, () => []).push({ trunk: trunkMatrix, foliage: foliageMatrix })
   }
-  trunk.instanceMatrix.needsUpdate = true
-  foliage.instanceMatrix.needsUpdate = true
-  group.add(trunk, foliage)
+  for (const entries of tiles.values()) {
+    const n = entries.length
+    const trunk = new THREE.InstancedMesh(trunkGeo, trunkMat, n)
+    const foliage = new THREE.InstancedMesh(foliageGeo, foliageMat, n)
+    trunk.name = 'infill-tree-trunk'
+    foliage.name = 'infill-tree-foliage'
+    entries.forEach((entry, i) => {
+      trunk.setMatrixAt(i, entry.trunk)
+      foliage.setMatrixAt(i, entry.foliage)
+    })
+    for (const im of [trunk, foliage]) {
+      im.instanceMatrix.needsUpdate = true
+      im.userData.tile = true
+      im.computeBoundingSphere()
+    }
+    group.add(trunk, foliage)
+  }
 }
 
 // --- geometry (local space, y = 0 at the ground) --------------------------

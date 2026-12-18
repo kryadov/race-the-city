@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest'
 import * as THREE from 'three'
 import { buildProps, propFootprints } from '../../src/world/props'
+import { tileIndex } from '../../src/world/tile'
 import type { Prop } from '../../src/geo/types'
 
 const flat = { heightAt: () => 0 }
@@ -33,13 +34,13 @@ describe('fountains', () => {
     expect(buildProps([at(0, 0, 'fountain')], flat).children.length).toBeGreaterThan(10)
   })
 
-  it('draws once per part however many fountains there are', () => {
+  it('draws once per part per tile however many fountains there are', () => {
     const one = buildProps([at(0, 0, 'fountain')], flat).children.length
-    const many = buildProps(
-      Array.from({ length: 40 }, (_, i) => at(i * 30, 0, 'fountain')),
-      flat,
-    ).children.length
-    expect(many).toBe(one)
+    const fountains = Array.from({ length: 40 }, (_, i) => at(i * 30, 0, 'fountain'))
+    const tiles = new Set(fountains.map((p) => tileIndex(p.at.x, p.at.z))).size
+    const many = buildProps(fountains, flat).children.length
+    expect(tiles).toBeGreaterThan(1)
+    expect(many).toBe(one * tiles) // one draw per part per occupied tile, not per fountain
   })
 
   it('is solid, and its footprint covers the basin', () => {
@@ -123,15 +124,75 @@ describe('flowerbeds', () => {
     expect(b.max.y).toBeGreaterThan(0.6)
   })
 
-  it('draws once per part however many flowerbeds there are', () => {
-    // Every bed shares one merged geometry per part, instanced across the city,
-    // so forty beds cost exactly what one does — no draw growth with the count.
+  it('draws once per part per tile however many flowerbeds there are', () => {
+    // Every bed shares one merged geometry per part, instanced per tile, so
+    // forty beds cost one part per occupied tile — no growth with the bed count.
     const one = buildProps([at(0, 0, 'flowerbed')], flat).children.length
-    const many = buildProps(
-      Array.from({ length: 40 }, (_, i) => at(i * 30, 0, 'flowerbed')),
-      flat,
-    ).children.length
-    expect(many).toBe(one)
+    const beds = Array.from({ length: 40 }, (_, i) => at(i * 30, 0, 'flowerbed'))
+    const tiles = new Set(beds.map((p) => tileIndex(p.at.x, p.at.z))).size
+    const many = buildProps(beds, flat).children.length
+    expect(tiles).toBeGreaterThan(1)
+    expect(many).toBe(one * tiles)
+  })
+})
+
+describe('buildProps tiling', () => {
+  function instanced(o: THREE.Object3D): THREE.InstancedMesh[] {
+    const out: THREE.InstancedMesh[] = []
+    o.traverse((c) => {
+      const m = c as THREE.InstancedMesh
+      if (m.isInstancedMesh) out.push(m)
+    })
+    return out
+  }
+
+  function tileOf(m: THREE.InstancedMesh): string {
+    const mat = new THREE.Matrix4()
+    m.getMatrixAt(0, mat)
+    const p = new THREE.Vector3().setFromMatrixPosition(mat)
+    return tileIndex(p.x, p.z)
+  }
+
+  it('splits props across far tiles into tile-tagged meshes, preserving the instance total', () => {
+    const far = buildProps([at(0, 0, 'fountain'), at(1200, 0, 'fountain')], flat)
+    const near = buildProps([at(0, 0, 'fountain'), at(10, 0, 'fountain')], flat)
+    const meshes = instanced(far)
+    expect(meshes.length).toBeGreaterThan(0)
+    expect(meshes.every((m) => m.userData.tile === true)).toBe(true)
+    const tiles = new Set(meshes.map(tileOf))
+    expect(tiles.has('0:0')).toBe(true)
+    expect(tiles.has('2:0')).toBe(true)
+    expect(tiles.size).toBeGreaterThanOrEqual(2)
+
+    const totalFar = meshes.reduce((s, m) => s + m.count, 0)
+    const totalNear = instanced(near).reduce((s, m) => s + m.count, 0)
+    expect(totalFar).toBe(totalNear)
+    expect(totalFar).toBeGreaterThan(0)
+    for (const m of meshes) {
+      expect(m.boundingSphere, 'tile instances need computed bounds').not.toBeNull()
+      expect(m.boundingSphere!.radius).toBeGreaterThan(0)
+    }
+  })
+
+  it('shares each part geometry and material between tiles of the same variant', () => {
+    const meshes = instanced(buildProps([at(0, 0, 'fountain'), at(1200, 0, 'fountain')], flat))
+    const byMat = new Map<THREE.Material, THREE.InstancedMesh[]>()
+    for (const m of meshes) {
+      const mat = m.material as THREE.Material
+      const list = byMat.get(mat) ?? []
+      list.push(m)
+      byMat.set(mat, list)
+    }
+    let shared = 0
+    for (const list of byMat.values()) {
+      const a = list.find((m) => tileOf(m) === '0:0')
+      const b = list.find((m) => tileOf(m) === '2:0')
+      if (!a || !b) continue
+      shared++
+      expect(b.geometry).toBe(a.geometry)
+      expect(b.material).toBe(a.material)
+    }
+    expect(shared).toBeGreaterThan(0)
   })
 })
 
@@ -193,8 +254,15 @@ describe('statues', () => {
   })
 
   it('still draws one instanced mesh per part per shape, how many ever statues', () => {
-    const few = buildProps(scattered(4), flat).children.length
-    const many = buildProps(scattered(80), flat).children.length
+    // Kept inside one tile so this measures per-part/per-shape batching rather
+    // than the tile × shape draw growth covered by the tiling tests.
+    const compact = (n: number): Prop[] =>
+      Array.from({ length: n }, (_, i) => at((i % 10) * 35 + i * 0.37, Math.floor(i / 10) * 35 + i * 0.53, 'statue'))
+    const fewList = compact(4)
+    const manyList = compact(80)
+    for (const p of manyList) expect(tileIndex(p.at.x, p.at.z)).toBe('0:0')
+    const few = buildProps(fewList, flat).children.length
+    const many = buildProps(manyList, flat).children.length
     // Not exactly equal like the single-shape fountain case — more statues
     // means more of the four shapes get used — but it must not grow linearly
     // with the statue count the way one-mesh-per-statue would.

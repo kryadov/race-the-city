@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Vec2 } from '../geo/types'
 import type { ElevationProvider } from '../terrain/provider'
 import { pointInPolygon } from '../physics/collide'
+import { tileBucket } from './tile'
 import { season, type Season } from './season'
 
 const MAX_TREES = 600
@@ -262,29 +263,27 @@ function buildTrees(spots: Vec2[], provider: ElevationProvider, rng: () => numbe
   variants.forEach((v, vi) => {
     const pts = buckets[vi]
     if (!pts.length) return
-    const n = pts.length
-    // One instanced draw per variant either way — a palm just brings its own trunk.
-    const trunk = new THREE.InstancedMesh(v.trunk ? v.trunk() : trunkGeo, trunkMat, n)
-    const foliage = new THREE.InstancedMesh(
-      v.foliage(),
-      new THREE.MeshStandardMaterial({ color: v.color, flatShading: true }),
-      n,
-    )
-    for (let i = 0; i < n; i++) {
+    // One geometry + material per variant, shared by every tile's InstancedMesh —
+    // a palm just brings its own trunk.
+    const trunkGeometry = v.trunk ? v.trunk() : trunkGeo
+    const foliageGeometry = v.foliage()
+    const foliageMat = new THREE.MeshStandardMaterial({ color: v.color, flatShading: true })
+    const tiles = new Map<string, { trunk: THREE.Matrix4; foliage: THREE.Matrix4; color: THREE.Color }[]>()
+    for (const spot of pts) {
       const s = treeScale(rng) // size variety — a shaped spread, not a flat band
-      const y = provider.heightAt(pts[i].x, pts[i].z)
+      const y = provider.heightAt(spot.x, spot.z)
       q.setFromAxisAngle(UP, rng() * Math.PI * 2) // rotation variety
       scl.set(s, s, s)
-      pos.set(pts[i].x, y + s, pts[i].z)
-      trunk.setMatrixAt(i, m.compose(pos, q, scl))
-      pos.set(pts[i].x, y + v.folY * s, pts[i].z)
-      foliage.setMatrixAt(i, m.compose(pos, q, scl))
+      pos.set(spot.x, y + s, spot.z)
+      const trunkMatrix = m.compose(pos, q, scl).clone()
+      pos.set(spot.x, y + v.folY * s, spot.z)
+      const foliageMatrix = m.compose(pos, q, scl).clone()
       // A bird's perch in THIS tree: its crown centre at the very scale it is
       // drawn with (ground + folY*s — the same expression as the foliage above),
       // so the bird sits among these leaves. Captured from this `s`, not a
       // replayed rng, so it is deterministic by construction — a short tree seats
       // the bird low and a tall one high, and no bird floats above a small canopy.
-      perches.push({ x: pts[i].x, z: pts[i].z, y: y + v.folY * s })
+      perches.push({ x: spot.x, z: spot.z, y: y + v.folY * s })
       // Seasonal crown colour. Deciduous trees turn (and a seeded few blossom in
       // spring); evergreens hold their green but catch a dusting of winter snow.
       // The rng() draws feed off the same fixed seed, so a reload repaints the
@@ -298,12 +297,30 @@ function buildTrees(spots: Vec2[], provider: ElevationProvider, rng: () => numbe
       col.setHex(hex)
       if (!v.deciduous && szn.snow > 0) col.lerp(WHITE, szn.snow * 0.4)
       col.offsetHSL((rng() - 0.5) * 0.03, (rng() - 0.5) * 0.12, (rng() - 0.5) * 0.1)
-      foliage.setColorAt(i, col) // shade variety
+      tileBucket(tiles, spot.x, spot.z, () => []).push({
+        trunk: trunkMatrix,
+        foliage: foliageMatrix,
+        color: col.clone(),
+      })
     }
-    trunk.instanceMatrix.needsUpdate = true
-    foliage.instanceMatrix.needsUpdate = true
-    if (foliage.instanceColor) foliage.instanceColor.needsUpdate = true
-    g.add(trunk, foliage)
+    for (const entries of tiles.values()) {
+      const n = entries.length
+      const trunk = new THREE.InstancedMesh(trunkGeometry, trunkMat, n)
+      const foliage = new THREE.InstancedMesh(foliageGeometry, foliageMat, n)
+      entries.forEach((entry, i) => {
+        trunk.setMatrixAt(i, entry.trunk)
+        foliage.setMatrixAt(i, entry.foliage)
+        foliage.setColorAt(i, entry.color)
+      })
+      trunk.instanceMatrix.needsUpdate = true
+      foliage.instanceMatrix.needsUpdate = true
+      if (foliage.instanceColor) foliage.instanceColor.needsUpdate = true
+      trunk.userData.tile = true
+      foliage.userData.tile = true
+      trunk.computeBoundingSphere()
+      foliage.computeBoundingSphere()
+      g.add(trunk, foliage)
+    }
   })
   return { object: g, perches }
 }

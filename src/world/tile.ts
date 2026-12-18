@@ -25,6 +25,17 @@ export function tileKeyOfPoints(points: Vec2[], size = TILE_SIZE): string {
   return tileIndex(x / points.length, z / points.length, size)
 }
 
+/** Get or create the per-tile bucket containing (x, z). */
+export function tileBucket<T>(buckets: Map<string, T>, x: number, z: number, create: () => T): T {
+  const key = tileIndex(x, z)
+  let bucket = buckets.get(key)
+  if (bucket === undefined) {
+    bucket = create()
+    buckets.set(key, bucket)
+  }
+  return bucket
+}
+
 export interface TileCuller {
   /** Per-frame visibility pass: tiles outside the view frustum or past `cullDist` hidden. */
   update(camera: THREE.Camera, cullDist?: number): void

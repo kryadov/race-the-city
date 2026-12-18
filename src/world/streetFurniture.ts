@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Road, Vec2 } from '../geo/types'
 import type { ElevationProvider } from '../terrain/provider'
 import { isOverWater } from './waterArea'
+import { tileBucket } from './tile'
 
 /**
  * Street furniture from OSM: benches (some empty, some with a person sat on
@@ -149,106 +150,139 @@ interface Seat {
 }
 
 function addBenches(group: THREE.Group, benches: Placed[], provider: ElevationProvider, rand: () => number): void {
-  const n = benches.length
-  const frame = new THREE.InstancedMesh(benchFrameGeo(), matte(METAL), n)
-  const slats = new THREE.InstancedMesh(benchSlatGeo(), matte(WOOD), n)
-  frame.name = 'bench-frame'
-  slats.name = 'bench-slats'
-  // Spread across the whole city; three computes an InstancedMesh's bounding
-  // sphere once, so keep every batch out of the frustum-cull so none blinks.
-  frame.frustumCulled = false
-  slats.frustumCulled = false
+  const frameGeo = benchFrameGeo()
+  const slatGeo = benchSlatGeo()
+  const frameMat = matte(METAL)
+  const slatMat = matte(WOOD)
 
   const m = new THREE.Matrix4()
   const q = new THREE.Quaternion()
   const pos = new THREE.Vector3()
   const one = new THREE.Vector3(1, 1, 1)
+  const tiles = new Map<string, THREE.Matrix4[]>()
   const seats: Seat[] = []
 
-  for (let i = 0; i < n; i++) {
-    const b = benches[i]
+  for (const b of benches) {
     const yaw = b.yaw // parallel to the road when roadside, else free (see `place`)
     const sit = b.seated ?? rand() < OCCUPANCY // waterside benches are always occupied
     q.setFromAxisAngle(UP, yaw)
     pos.set(b.x, provider.heightAt(b.x, b.z), b.z)
-    m.compose(pos, q, one)
-    frame.setMatrixAt(i, m)
-    slats.setMatrixAt(i, m)
+    tileBucket(tiles, b.x, b.z, () => []).push(m.compose(pos, q, one).clone())
     if (sit) seats.push({ x: b.x, z: b.z, yaw })
   }
-  frame.instanceMatrix.needsUpdate = true
-  slats.instanceMatrix.needsUpdate = true
-  group.add(frame, slats)
+
+  for (const matrices of tiles.values()) {
+    const n = matrices.length
+    const frame = new THREE.InstancedMesh(frameGeo, frameMat, n)
+    const slats = new THREE.InstancedMesh(slatGeo, slatMat, n)
+    frame.name = 'bench-frame'
+    slats.name = 'bench-slats'
+    matrices.forEach((mat, i) => {
+      frame.setMatrixAt(i, mat)
+      slats.setMatrixAt(i, mat)
+    })
+    for (const im of [frame, slats]) {
+      im.instanceMatrix.needsUpdate = true
+      im.userData.tile = true
+      im.computeBoundingSphere()
+    }
+    group.add(frame, slats)
+  }
 
   if (seats.length) addFigures(group, seats, provider, rand)
 }
 
 /**
  * The people on the occupied benches: head, torso and bent legs, one instanced
- * mesh each. The figure geometry is baked in the bench's local frame (back
- * against +Z, facing −Z), so the bench's own position + yaw seats it correctly.
- * Clothing and skin vary per instance via `setColorAt` on a white base.
+ * mesh per part per tile. The figure geometry is baked in the bench's local frame
+ * (back against +Z, facing −Z), so the bench's own position + yaw seats it
+ * correctly. Clothing and skin vary per instance via `setColorAt` on a white base.
  */
 function addFigures(group: THREE.Group, seats: Seat[], provider: ElevationProvider, rand: () => number): void {
-  const n = seats.length
-  const head = new THREE.InstancedMesh(figureHeadGeo(), white(), n)
-  const torso = new THREE.InstancedMesh(figureTorsoGeo(), white(), n)
-  const legs = new THREE.InstancedMesh(figureLegsGeo(), white(), n)
-  head.name = 'figure-head'
-  torso.name = 'figure-torso'
-  legs.name = 'figure-legs'
-  for (const im of [head, torso, legs]) im.frustumCulled = false
+  const headGeo = figureHeadGeo()
+  const torsoGeo = figureTorsoGeo()
+  const legsGeo = figureLegsGeo()
+  const headMat = white()
+  const torsoMat = white()
+  const legsMat = white()
 
   const m = new THREE.Matrix4()
   const q = new THREE.Quaternion()
   const pos = new THREE.Vector3()
   const one = new THREE.Vector3(1, 1, 1)
   const col = new THREE.Color()
+  const tiles = new Map<string, { matrix: THREE.Matrix4; head: THREE.Color; torso: THREE.Color; legs: THREE.Color }[]>()
 
-  for (let i = 0; i < n; i++) {
-    const s = seats[i]
+  for (const s of seats) {
     q.setFromAxisAngle(UP, s.yaw)
     pos.set(s.x, provider.heightAt(s.x, s.z), s.z)
-    m.compose(pos, q, one)
-    head.setMatrixAt(i, m)
-    torso.setMatrixAt(i, m)
-    legs.setMatrixAt(i, m)
-    head.setColorAt(i, col.setHex(SKIN).offsetHSL((rand() - 0.5) * 0.02, (rand() - 0.5) * 0.1, (rand() - 0.5) * 0.12))
-    torso.setColorAt(i, col.setHex(SHIRT).offsetHSL((rand() - 0.5) * 0.5, (rand() - 0.5) * 0.18, (rand() - 0.5) * 0.14))
-    legs.setColorAt(i, col.setHex(TROUSER).offsetHSL((rand() - 0.5) * 0.4, (rand() - 0.5) * 0.14, (rand() - 0.5) * 0.1))
+    const matrix = m.compose(pos, q, one).clone()
+    const head = col.setHex(SKIN).offsetHSL((rand() - 0.5) * 0.02, (rand() - 0.5) * 0.1, (rand() - 0.5) * 0.12).clone()
+    const torso = col.setHex(SHIRT).offsetHSL((rand() - 0.5) * 0.5, (rand() - 0.5) * 0.18, (rand() - 0.5) * 0.14).clone()
+    const legs = col.setHex(TROUSER).offsetHSL((rand() - 0.5) * 0.4, (rand() - 0.5) * 0.14, (rand() - 0.5) * 0.1).clone()
+    tileBucket(tiles, s.x, s.z, () => []).push({ matrix, head, torso, legs })
   }
-  for (const im of [head, torso, legs]) {
-    im.instanceMatrix.needsUpdate = true
-    if (im.instanceColor) im.instanceColor.needsUpdate = true
+
+  for (const entries of tiles.values()) {
+    const n = entries.length
+    const head = new THREE.InstancedMesh(headGeo, headMat, n)
+    const torso = new THREE.InstancedMesh(torsoGeo, torsoMat, n)
+    const legs = new THREE.InstancedMesh(legsGeo, legsMat, n)
+    head.name = 'figure-head'
+    torso.name = 'figure-torso'
+    legs.name = 'figure-legs'
+    entries.forEach((e, i) => {
+      head.setMatrixAt(i, e.matrix)
+      torso.setMatrixAt(i, e.matrix)
+      legs.setMatrixAt(i, e.matrix)
+      head.setColorAt(i, e.head)
+      torso.setColorAt(i, e.torso)
+      legs.setColorAt(i, e.legs)
+    })
+    for (const im of [head, torso, legs]) {
+      im.instanceMatrix.needsUpdate = true
+      if (im.instanceColor) im.instanceColor.needsUpdate = true
+      im.userData.tile = true
+      im.computeBoundingSphere()
+    }
+    group.add(head, torso, legs)
   }
-  group.add(head, torso, legs)
 }
 
 function addBusStops(group: THREE.Group, busStops: Placed[], provider: ElevationProvider): void {
-  const n = busStops.length
-  const frame = new THREE.InstancedMesh(busStopFrameGeo(), matte(POLE), n)
-  const sign = new THREE.InstancedMesh(busStopSignGeo(), matte(SIGN), n)
-  frame.name = 'busstop-frame'
-  sign.name = 'busstop-sign'
-  frame.frustumCulled = false
-  sign.frustumCulled = false
+  const frameGeo = busStopFrameGeo()
+  const signGeo = busStopSignGeo()
+  const frameMat = matte(POLE)
+  const signMat = matte(SIGN)
 
   const m = new THREE.Matrix4()
   const q = new THREE.Quaternion()
   const pos = new THREE.Vector3()
   const one = new THREE.Vector3(1, 1, 1)
+  const tiles = new Map<string, THREE.Matrix4[]>()
 
-  for (let i = 0; i < n; i++) {
-    const b = busStops[i]
+  for (const b of busStops) {
     q.setFromAxisAngle(UP, b.yaw)
     pos.set(b.x, provider.heightAt(b.x, b.z), b.z)
-    m.compose(pos, q, one)
-    frame.setMatrixAt(i, m)
-    sign.setMatrixAt(i, m)
+    tileBucket(tiles, b.x, b.z, () => []).push(m.compose(pos, q, one).clone())
   }
-  frame.instanceMatrix.needsUpdate = true
-  sign.instanceMatrix.needsUpdate = true
-  group.add(frame, sign)
+  for (const matrices of tiles.values()) {
+    const n = matrices.length
+    const frame = new THREE.InstancedMesh(frameGeo, frameMat, n)
+    const sign = new THREE.InstancedMesh(signGeo, signMat, n)
+    frame.name = 'busstop-frame'
+    sign.name = 'busstop-sign'
+    matrices.forEach((mat, i) => {
+      frame.setMatrixAt(i, mat)
+      sign.setMatrixAt(i, mat)
+    })
+    for (const im of [frame, sign]) {
+      im.instanceMatrix.needsUpdate = true
+      im.userData.tile = true
+      im.computeBoundingSphere()
+    }
+    group.add(frame, sign)
+  }
 }
 
 // --- geometry (local space, y = 0 at the ground) --------------------------

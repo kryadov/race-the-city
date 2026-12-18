@@ -180,17 +180,25 @@ describe('buildParkedCars', () => {
     expect(seen.size).toBeGreaterThan(1)
   })
 
-  it('builds body, cabin, wheels and two lamp draws, one instance per car, capped map-wide', () => {
+  it('builds body, cabin, wheels and two lamp draws per tile, one instance per car, capped map-wide', () => {
     const lots = Array.from({ length: 12 }, (_, i) => square(200, i * 250, 0))
     const group = buildParkedCars(lots, flat, testRng(10))
     const meshes = parts(group)
-    expect(meshes.length).toBe(5) // body, cabin, wheels, headlamps, taillamps
-    for (const mesh of meshes) {
-      expect(mesh).toBeInstanceOf(THREE.InstancedMesh)
-      expect(mesh.count).toBe(meshes[0].count) // one instance of every part per car
-      expect(mesh.count).toBeLessThanOrEqual(PARKED_CAR_CAP)
+    // Lots are spread across several 500 m tiles: five part meshes per occupied tile.
+    expect(meshes.length).toBeGreaterThanOrEqual(5)
+    expect(meshes.length % 5).toBe(0)
+    let total = 0
+    for (let t = 0; t < meshes.length; t += 5) {
+      const tileParts = meshes.slice(t, t + 5)
+      for (const mesh of tileParts) {
+        expect(mesh).toBeInstanceOf(THREE.InstancedMesh)
+        expect(mesh.userData.tile).toBe(true)
+        expect(mesh.count).toBe(tileParts[0].count) // one instance of every part per car
+      }
+      total += tileParts[0].count
     }
-    expect(meshes[0].count).toBeGreaterThan(0)
+    expect(total).toBeGreaterThan(0)
+    expect(total).toBeLessThanOrEqual(PARKED_CAR_CAP)
   })
 
   it('is an empty group with no parking', () => {

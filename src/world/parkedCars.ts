@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Vec2 } from '../geo/types'
 import type { ElevationProvider } from '../terrain/provider'
 import { bayLines, ringAngle } from './parking'
+import { tileBucket } from './tile'
 
 // A living car park has cars in it. This scatters low-poly parked cars into the
 // bays that parking.ts already marks out — the same grid, so a car sits square
@@ -181,52 +182,53 @@ export function buildParkedCars(
   const cars = collectParkedCars(parking, rand)
   if (!cars.length) return group
 
-  const body = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(CAR_W, CAR_H, CAR_L).translate(0, BODY_Y, 0),
-    new THREE.MeshStandardMaterial({ flatShading: true }), // white base, tinted per instance
-    cars.length,
-  )
-  const cabin = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(CABIN_W, CABIN_H, CABIN_L).translate(0, CABIN_Y, 0),
-    new THREE.MeshStandardMaterial({ color: 0x14171f, flatShading: true }), // dark glass roof
-    cars.length,
-  )
-  const wheels = new THREE.InstancedMesh(
-    wheelsGeometry(),
-    new THREE.MeshStandardMaterial({ color: 0x111114, flatShading: true }), // near-black tyre
-    cars.length,
-  )
-  const headlamps = new THREE.InstancedMesh(
-    lampsGeometry(CAR_L / 2), // +z is the nose
-    new THREE.MeshStandardMaterial({ color: 0xf3eccf, flatShading: true }), // pale front pair
-    cars.length,
-  )
-  const taillamps = new THREE.InstancedMesh(
-    lampsGeometry(-CAR_L / 2), // -z is the tail
-    new THREE.MeshStandardMaterial({ color: 0x8e1a12, flatShading: true }), // red rear pair
-    cars.length,
-  )
+  // One geometry + material per part, shared by every tile's InstancedMesh.
+  const bodyGeo = new THREE.BoxGeometry(CAR_W, CAR_H, CAR_L).translate(0, BODY_Y, 0)
+  const bodyMat = new THREE.MeshStandardMaterial({ flatShading: true }) // white base, tinted per instance
+  const cabinGeo = new THREE.BoxGeometry(CABIN_W, CABIN_H, CABIN_L).translate(0, CABIN_Y, 0)
+  const cabinMat = new THREE.MeshStandardMaterial({ color: 0x14171f, flatShading: true }) // dark glass roof
+  const wheelGeo = wheelsGeometry()
+  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111114, flatShading: true }) // near-black tyre
+  const headGeo = lampsGeometry(CAR_L / 2) // +z is the nose
+  const headMat = new THREE.MeshStandardMaterial({ color: 0xf3eccf, flatShading: true }) // pale front pair
+  const tailGeo = lampsGeometry(-CAR_L / 2) // -z is the tail
+  const tailMat = new THREE.MeshStandardMaterial({ color: 0x8e1a12, flatShading: true }) // red rear pair
 
-  const parts = [body, cabin, wheels, headlamps, taillamps]
+  const tiles = new Map<string, ParkedCar[]>()
+  for (const car of cars) tileBucket(tiles, car.x, car.z, () => []).push(car)
+
   const m = new THREE.Matrix4()
   const q = new THREE.Quaternion()
   const p = new THREE.Vector3()
   const one = new THREE.Vector3(1, 1, 1)
   const up = new THREE.Vector3(0, 1, 0)
   const col = new THREE.Color()
-  cars.forEach((car, i) => {
-    // The whole car is authored with y = 0 at the tyres, so a single matrix drops
-    // it onto the ground: origin at the tarmac, -angle turning local z along the
-    // bay's depth — exactly the turn parking.ts gives its bay dividers.
-    const y = provider.heightAt(car.x, car.z)
-    q.setFromAxisAngle(up, -car.angle)
-    p.set(car.x, y, car.z)
-    m.compose(p, q, one)
-    for (const part of parts) part.setMatrixAt(i, m)
-    body.setColorAt(i, col.setHex(PALETTE[car.tint]))
-  })
-  for (const part of parts) part.instanceMatrix.needsUpdate = true
-  if (body.instanceColor) body.instanceColor.needsUpdate = true
-  group.add(...parts)
+  for (const tileCars of tiles.values()) {
+    const n = tileCars.length
+    const body = new THREE.InstancedMesh(bodyGeo, bodyMat, n)
+    const cabin = new THREE.InstancedMesh(cabinGeo, cabinMat, n)
+    const wheels = new THREE.InstancedMesh(wheelGeo, wheelMat, n)
+    const headlamps = new THREE.InstancedMesh(headGeo, headMat, n)
+    const taillamps = new THREE.InstancedMesh(tailGeo, tailMat, n)
+    const parts = [body, cabin, wheels, headlamps, taillamps]
+    tileCars.forEach((car, i) => {
+      // The whole car is authored with y = 0 at the tyres, so a single matrix drops
+      // it onto the ground: origin at the tarmac, -angle turning local z along the
+      // bay's depth — exactly the turn parking.ts gives its bay dividers.
+      const y = provider.heightAt(car.x, car.z)
+      q.setFromAxisAngle(up, -car.angle)
+      p.set(car.x, y, car.z)
+      m.compose(p, q, one)
+      for (const part of parts) part.setMatrixAt(i, m)
+      body.setColorAt(i, col.setHex(PALETTE[car.tint]))
+    })
+    for (const part of parts) {
+      part.instanceMatrix.needsUpdate = true
+      part.userData.tile = true
+      part.computeBoundingSphere()
+    }
+    if (body.instanceColor) body.instanceColor.needsUpdate = true
+    group.add(...parts)
+  }
   return group
 }

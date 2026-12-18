@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import type { Road, RoadKind, Vec2 } from '../geo/types'
 import type { ElevationProvider } from '../terrain/provider'
 import { roadWidth, ROAD_Y_OFFSET } from './roads'
+import { tileBucket } from './tile'
 
 const DASH_KINDS = new Set<RoadKind>(['motorway', 'primary', 'secondary'])
 const LAMP_KINDS = new Set<RoadKind>(['motorway', 'primary', 'secondary'])
@@ -111,8 +112,8 @@ export function buildRoadDetail(roads: Road[], provider: DetailGround): THREE.Ob
   // deck case floated every bridge's markings that far above their own deck.
   const ribbonLift = typeof provider === 'function' ? 0 : ROAD_Y_OFFSET
   const group = new THREE.Group()
-  const dash: number[] = []
-  const cycle: number[] = []
+  const dashBuckets = new Map<string, number[]>()
+  const cycleBuckets = new Map<string, number[]>()
   const lamps: Lamp[] = []
   const signs: Sign[] = []
   const segs: Seg[] = []
@@ -151,7 +152,8 @@ export function buildRoadDetail(roads: Road[], provider: DetailGround): THREE.Ob
       // on a wide road it rides in by the kerb. Bounded by MAX_CYCLE_QUADS.
       if (cyclelaned && cycleQuads < MAX_CYCLE_QUADS) {
         const off = Math.max(0, hw - CYCLE_HW) * CYCLE_OFFSET_FRAC
-        emitBand(cycle, a.x, a.z, b.x, b.z, nx, nz, off, CYCLE_HW, groundOf(r), ribbonLift + PAINT_HAIR)
+        const out = tileBucket(cycleBuckets, (a.x + b.x) / 2, (a.z + b.z) / 2, () => [])
+        emitBand(out, a.x, a.z, b.x, b.z, nx, nz, off, CYCLE_HW, groundOf(r), ribbonLift + PAINT_HAIR)
         cycleQuads++
       }
 
@@ -159,7 +161,9 @@ export function buildRoadDetail(roads: Road[], provider: DetailGround): THREE.Ob
         let d = carryDash
         for (; d < len && dashes < MAX_DASHES; d += DASH_SPACING) {
           const e = Math.min(d + DASH_LEN, len)
-          emitDash(dash, a.x + ux * d, a.z + uz * d, a.x + ux * e, a.z + uz * e, nx, nz, groundOf(r), ribbonLift + PAINT_HAIR)
+          const mid = (d + e) / 2
+          const out = tileBucket(dashBuckets, a.x + ux * mid, a.z + uz * mid, () => [])
+          emitDash(out, a.x + ux * d, a.z + uz * d, a.x + ux * e, a.z + uz * e, nx, nz, groundOf(r), ribbonLift + PAINT_HAIR)
           dashes++
         }
         carryDash = d - len
@@ -187,21 +191,22 @@ export function buildRoadDetail(roads: Road[], provider: DetailGround): THREE.Ob
     }
   }
 
-  if (dash.length) {
-    const geo = new THREE.BufferGeometry()
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(dash, 3))
-    geo.computeVertexNormals()
-    group.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xefe6bf, flatShading: true, side: THREE.DoubleSide })))
+  const addFlatTiles = (buckets: Map<string, number[]>, color: number, name?: string): void => {
+    if (!buckets.size) return
+    const mat = new THREE.MeshStandardMaterial({ color, flatShading: true, side: THREE.DoubleSide })
+    for (const positions of buckets.values()) {
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+      geo.computeVertexNormals()
+      geo.computeBoundingSphere()
+      const mesh = new THREE.Mesh(geo, mat)
+      if (name) mesh.name = name
+      mesh.userData.tile = true
+      group.add(mesh)
+    }
   }
-
-  if (cycle.length) {
-    const geo = new THREE.BufferGeometry()
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(cycle, 3))
-    geo.computeVertexNormals()
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: CYCLE_COLOR, flatShading: true, side: THREE.DoubleSide }))
-    mesh.name = 'cycle-lane'
-    group.add(mesh)
-  }
+  addFlatTiles(dashBuckets, 0xefe6bf)
+  addFlatTiles(cycleBuckets, CYCLE_COLOR, 'cycle-lane')
 
   // Even spatial spread first, then drop any pole that landed on another road,
   // then trim to the budget — so density is uniform and nothing sits mid-road.
@@ -343,38 +348,52 @@ const UP = new THREE.Vector3(0, 1, 0)
  * plus a soft ground light-pool. Five instanced draw calls total.
  */
 function buildLamps(lamps: Lamp[], groundOf: (roadIndex: number) => ElevationProvider): THREE.Object3D[] {
-  const n = lamps.length
-  const poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.08, 0.12, POLE_H, 6), POLE_MAT, n)
-  const arms = new THREE.InstancedMesh(new THREE.BoxGeometry(ARM_LEN, 0.09, 0.09), POLE_MAT, n)
-  const heads = new THREE.InstancedMesh(new THREE.BoxGeometry(0.55, 0.2, 0.34), LUMINAIRE_MAT, n)
-  const lenses = new THREE.InstancedMesh(new THREE.BoxGeometry(0.42, 0.08, 0.26), LAMP_MAT, n)
-  const pools = new THREE.InstancedMesh(softDisc(POOL_R), POOL_MAT, n)
-  pools.frustumCulled = false
+  const tiles = new Map<string, Lamp[]>()
+  for (const L of lamps) tileBucket(tiles, L.x, L.z, () => []).push(L)
+  const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, POLE_H, 6)
+  const armGeo = new THREE.BoxGeometry(ARM_LEN, 0.09, 0.09)
+  const headGeo = new THREE.BoxGeometry(0.55, 0.2, 0.34)
+  const lensGeo = new THREE.BoxGeometry(0.42, 0.08, 0.26)
+  const poolGeo = softDisc(POOL_R)
+  const out: THREE.Object3D[] = []
 
   const m = new THREE.Matrix4()
   const pos = new THREE.Vector3()
   const one = new THREE.Vector3(1, 1, 1)
   const noRot = new THREE.Quaternion()
-  for (let i = 0; i < n; i++) {
-    const L = lamps[i]
-    const g = groundOf(L.road).heightAt(L.x, L.z)
-    // pole
-    poles.setMatrixAt(i, m.compose(pos.set(L.x, g + POLE_H / 2, L.z), noRot, one))
-    const q = yawToX(L.dx, L.dz)
-    // arm: centred half-way along the reach, at the top of the pole
-    const armX = L.x + L.dx * (ARM_LEN / 2)
-    const armZ = L.z + L.dz * (ARM_LEN / 2)
-    arms.setMatrixAt(i, m.compose(pos.set(armX, g + POLE_H - 0.05, armZ), q, one))
-    // luminaire + lens at the arm's end, out over the road
-    const hx = L.x + L.dx * ARM_LEN
-    const hz = L.z + L.dz * ARM_LEN
-    heads.setMatrixAt(i, m.compose(pos.set(hx, g + POLE_H - 0.12, hz), q, one))
-    lenses.setMatrixAt(i, m.compose(pos.set(hx, g + POLE_H - 0.24, hz), q, one))
-    // light pool on the ground under the luminaire
-    pools.setMatrixAt(i, m.compose(pos.set(hx, groundOf(L.road).heightAt(hx, hz) + 0.06, hz), noRot, one))
+  for (const tileLamps of tiles.values()) {
+    const n = tileLamps.length
+    const poles = new THREE.InstancedMesh(poleGeo, POLE_MAT, n)
+    const arms = new THREE.InstancedMesh(armGeo, POLE_MAT, n)
+    const heads = new THREE.InstancedMesh(headGeo, LUMINAIRE_MAT, n)
+    const lenses = new THREE.InstancedMesh(lensGeo, LAMP_MAT, n)
+    const pools = new THREE.InstancedMesh(poolGeo, POOL_MAT, n)
+    for (let i = 0; i < n; i++) {
+      const L = tileLamps[i]
+      const g = groundOf(L.road).heightAt(L.x, L.z)
+      // pole
+      poles.setMatrixAt(i, m.compose(pos.set(L.x, g + POLE_H / 2, L.z), noRot, one))
+      const q = yawToX(L.dx, L.dz)
+      // arm: centred half-way along the reach, at the top of the pole
+      const armX = L.x + L.dx * (ARM_LEN / 2)
+      const armZ = L.z + L.dz * (ARM_LEN / 2)
+      arms.setMatrixAt(i, m.compose(pos.set(armX, g + POLE_H - 0.05, armZ), q, one))
+      // luminaire + lens at the arm's end, out over the road
+      const hx = L.x + L.dx * ARM_LEN
+      const hz = L.z + L.dz * ARM_LEN
+      heads.setMatrixAt(i, m.compose(pos.set(hx, g + POLE_H - 0.12, hz), q, one))
+      lenses.setMatrixAt(i, m.compose(pos.set(hx, g + POLE_H - 0.24, hz), q, one))
+      // light pool on the ground under the luminaire
+      pools.setMatrixAt(i, m.compose(pos.set(hx, groundOf(L.road).heightAt(hx, hz) + 0.06, hz), noRot, one))
+    }
+    for (const im of [poles, arms, heads, lenses, pools]) {
+      im.instanceMatrix.needsUpdate = true
+      im.userData.tile = true
+      im.computeBoundingSphere()
+    }
+    out.push(poles, arms, heads, lenses, pools)
   }
-  for (const im of [poles, arms, heads, lenses, pools]) im.instanceMatrix.needsUpdate = true
-  return [poles, arms, heads, lenses, pools]
+  return out
 }
 
 /** A flat disc with a soft radial alpha falloff (bright centre → transparent rim). */
@@ -398,26 +417,39 @@ function softDisc(radius: number): THREE.BufferGeometry {
 
 /** Sparse roadside signs facing the road: post + green panel + white arrow. */
 function buildSigns(signs: Sign[], groundOf: (roadIndex: number) => ElevationProvider): THREE.Object3D[] {
-  const n = signs.length
-  const posts = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.06, 0.06, 3.0, 6), SIGN_POST_MAT, n)
-  const panels = new THREE.InstancedMesh(new THREE.BoxGeometry(1.7, 0.9, 0.08), SIGN_PANEL_MAT, n)
-  const arrows = new THREE.InstancedMesh(arrowGeo(), SIGN_ARROW_MAT, n)
+  const tiles = new Map<string, Sign[]>()
+  for (const s of signs) tileBucket(tiles, s.x, s.z, () => []).push(s)
+  const postGeo = new THREE.CylinderGeometry(0.06, 0.06, 3.0, 6)
+  const panelGeo = new THREE.BoxGeometry(1.7, 0.9, 0.08)
+  const arrow = arrowGeo()
+  const out: THREE.Object3D[] = []
 
   const m = new THREE.Matrix4()
   const pos = new THREE.Vector3()
   const one = new THREE.Vector3(1, 1, 1)
   const noRot = new THREE.Quaternion()
-  for (let i = 0; i < n; i++) {
-    const s = signs[i]
-    const g = groundOf(s.road).heightAt(s.x, s.z)
-    posts.setMatrixAt(i, m.compose(pos.set(s.x, g + 1.5, s.z), noRot, one))
-    // face the panel along the road: local +z → road direction (ux,uz)
-    const q = new THREE.Quaternion().setFromAxisAngle(UP, Math.atan2(s.ux, s.uz))
-    panels.setMatrixAt(i, m.compose(pos.set(s.x, g + 2.8, s.z), q, one))
-    arrows.setMatrixAt(i, m.compose(pos.set(s.x, g + 2.8, s.z), q, one))
+  for (const tileSigns of tiles.values()) {
+    const n = tileSigns.length
+    const posts = new THREE.InstancedMesh(postGeo, SIGN_POST_MAT, n)
+    const panels = new THREE.InstancedMesh(panelGeo, SIGN_PANEL_MAT, n)
+    const arrows = new THREE.InstancedMesh(arrow, SIGN_ARROW_MAT, n)
+    for (let i = 0; i < n; i++) {
+      const s = tileSigns[i]
+      const g = groundOf(s.road).heightAt(s.x, s.z)
+      posts.setMatrixAt(i, m.compose(pos.set(s.x, g + 1.5, s.z), noRot, one))
+      // face the panel along the road: local +z → road direction (ux,uz)
+      const q = new THREE.Quaternion().setFromAxisAngle(UP, Math.atan2(s.ux, s.uz))
+      panels.setMatrixAt(i, m.compose(pos.set(s.x, g + 2.8, s.z), q, one))
+      arrows.setMatrixAt(i, m.compose(pos.set(s.x, g + 2.8, s.z), q, one))
+    }
+    for (const im of [posts, panels, arrows]) {
+      im.instanceMatrix.needsUpdate = true
+      im.userData.tile = true
+      im.computeBoundingSphere()
+    }
+    out.push(posts, panels, arrows)
   }
-  for (const im of [posts, panels, arrows]) im.instanceMatrix.needsUpdate = true
-  return [posts, panels, arrows]
+  return out
 }
 
 /** A flat right-pointing arrow in the panel's local XY plane, proud of its face. */

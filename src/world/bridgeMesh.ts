@@ -3,6 +3,7 @@ import type { Vec2 } from '../geo/types'
 import type { ElevationProvider } from '../terrain/provider'
 import type { Deck } from './bridge'
 import { offsetsForPolyline, roadWidth, emitRibbon, ribbonMesh } from './roads'
+import { tileBucket } from './tile'
 
 const DECK_COLOR = 0x6e6f77
 const RAIL_COLOR = 0x9aa0a8
@@ -149,13 +150,14 @@ function emitBar(
  * over the whole span. Everything is a thin bar pushed into `out`, so the whole
  * railing merges into a single mesh and a single draw.
  */
-function emitBalustrade(out: number[], line: Vec2[], dy: number[]): void {
+function emitBalustrade(outAt: (x: number, z: number) => number[], line: Vec2[], dy: number[]): void {
   // Rails: one bar per deck segment, so they follow every kink of the arch. The
   // top rail hangs just under the post tops (capping them flush); the mid rail
   // is centred at MID_FRAC of the height with open air on both sides.
   for (let i = 0; i < line.length - 1; i++) {
     const a = line[i]
     const b = line[i + 1]
+    const out = outAt((a.x + b.x) / 2, (a.z + b.z) / 2)
     const ta = dy[i] + RAIL_H
     const tb = dy[i + 1] + RAIL_H
     emitBar(out, a, b, RAIL_T / 2, ta - RAIL_T, ta, tb - RAIL_T, tb)
@@ -181,7 +183,7 @@ function emitBalustrade(out: number[], line: Vec2[], dy: number[]): void {
       const hx = ((b.x - a.x) / segLen) * (RAIL_T / 2) // half a post, along the edge
       const hz = ((b.z - a.z) / segLen) * (RAIL_T / 2)
       emitBar(
-        out,
+        outAt(cx, cz),
         { x: cx - hx, z: cz - hz },
         { x: cx + hx, z: cz + hz },
         RAIL_T / 2,
@@ -304,8 +306,8 @@ export function buildBridges(decks: Deck[], provider: ElevationProvider): THREE.
   const group = new THREE.Group()
   if (!decks.length) return group
 
-  const deckPos: number[] = []
-  const railPos: number[] = []
+  const deckBuckets = new Map<string, number[]>()
+  const railBuckets = new Map<string, number[]>()
   const piers: { x: number; z: number; top: number; ground: number }[] = []
 
   for (const d of decks) {
@@ -331,16 +333,24 @@ export function buildBridges(decks: Deck[], provider: ElevationProvider): THREE.
 
     // A solid slab: drivable top, underside, and a fascia down each edge — so the
     // deck reads as real depth instead of a plane a couple of pixels thick.
-    emitRibbon(deckPos, sides, (_v, i) => d.y[i])
-    emitRibbon(deckPos, sides, (_v, i) => under[i])
-    emitWall(deckPos, sides.map((s) => s.left), (i) => under[i], (i) => d.y[i])
-    emitWall(deckPos, sides.map((s) => s.right), (i) => under[i], (i) => d.y[i])
+    // Each deck segment lands in the tile of its midpoint.
+    for (let j = 0; j < pts.length - 1; j++) {
+      const mx = (pts[j].x + pts[j + 1].x) / 2
+      const mz = (pts[j].z + pts[j + 1].z) / 2
+      const out = tileBucket(deckBuckets, mx, mz, () => [])
+      const segSides = [sides[j], sides[j + 1]]
+      emitRibbon(out, segSides, (_v, i) => d.y[j + i])
+      emitRibbon(out, segSides, (_v, i) => under[j + i])
+      emitWall(out, [sides[j].left, sides[j + 1].left], (i) => under[j + i], (i) => d.y[j + i])
+      emitWall(out, [sides[j].right, sides[j + 1].right], (i) => under[j + i], (i) => d.y[j + i])
+    }
 
     // A see-through balustrade on each deck edge, in place of the old filled
-    // parapet: posts a couple of metres apart tied by a top and a mid rail. Both
-    // edges feed the one railPos buffer, so it all stays a single merged mesh.
+    // parapet: posts a couple of metres apart tied by a top and a mid rail,
+    // each bar dropped into its tile's rail buffer.
+    const railAt = (x: number, z: number): number[] => tileBucket(railBuckets, x, z, () => [])
     for (const edge of ['left', 'right'] as const) {
-      emitBalustrade(railPos, sides.map((s) => s[edge]), d.y)
+      emitBalustrade(railAt, sides.map((s) => s[edge]), d.y)
     }
 
     // Pier bents spaced along the span, their tops at the deck's underside (not
@@ -351,29 +361,41 @@ export function buildBridges(decks: Deck[], provider: ElevationProvider): THREE.
     emitPiers(piers, pts, under, ground, PIER_SPACING, half)
   }
 
-  group.add(ribbonMesh(deckPos, DECK_COLOR))
-  group.add(ribbonMesh(railPos, RAIL_COLOR))
+  const addRibbonTiles = (buckets: Map<string, number[]>, color: number): void => {
+    if (!buckets.size) return
+    const mat = new THREE.MeshStandardMaterial({ color, flatShading: true, side: THREE.DoubleSide })
+    for (const positions of buckets.values()) {
+      const mesh = ribbonMesh(positions, color, mat)
+      mesh.userData.tile = true
+      group.add(mesh)
+    }
+  }
+  addRibbonTiles(deckBuckets, DECK_COLOR)
+  addRibbonTiles(railBuckets, RAIL_COLOR)
 
   if (piers.length) {
-    // One instanced draw for every pier in the city.
+    // One instanced draw per tile for the piers, sharing geometry and material.
     const geo = new THREE.CylinderGeometry(0.55, 0.7, 1, 6)
     geo.translate(0, 0.5, 0) // stand on its base, so scaling y sets the height
-    const mesh = new THREE.InstancedMesh(
-      geo,
-      new THREE.MeshStandardMaterial({ color: PIER_COLOR, flatShading: true }),
-      piers.length,
-    )
+    const mat = new THREE.MeshStandardMaterial({ color: PIER_COLOR, flatShading: true })
+    const tiles = new Map<string, { x: number; z: number; top: number; ground: number }[]>()
+    for (const pier of piers) tileBucket(tiles, pier.x, pier.z, () => []).push(pier)
     const m = new THREE.Matrix4()
     const q = new THREE.Quaternion()
     const p = new THREE.Vector3()
     const s = new THREE.Vector3()
-    piers.forEach((pier, i) => {
-      p.set(pier.x, pier.ground, pier.z)
-      s.set(1, pier.top - pier.ground, 1)
-      mesh.setMatrixAt(i, m.compose(p, q, s))
-    })
-    mesh.instanceMatrix.needsUpdate = true
-    group.add(mesh)
+    for (const tilePiers of tiles.values()) {
+      const mesh = new THREE.InstancedMesh(geo, mat, tilePiers.length)
+      tilePiers.forEach((pier, i) => {
+        p.set(pier.x, pier.ground, pier.z)
+        s.set(1, pier.top - pier.ground, 1)
+        mesh.setMatrixAt(i, m.compose(p, q, s))
+      })
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.userData.tile = true
+      mesh.computeBoundingSphere()
+      group.add(mesh)
+    }
   }
   group.userData.piers = piers // so the caller can add solid footprints (pierFootprints)
   return group

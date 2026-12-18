@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
 import { variantsFor, frondGeo, collectForestSpots, FOREST_TREE_CAP, buildGreenery, clearOfProps, STATUE_CLEAR, treeScale } from '../../src/world/greenery'
+import { tileIndex } from '../../src/world/tile'
 import { pointInPolygon } from '../../src/physics/collide'
 import type { Vec2 } from '../../src/geo/types'
 
@@ -213,6 +214,80 @@ describe('buildGreenery perches', () => {
     const b = buildGreenery(green, trees, provider, 45)
     expect(a.perches).toEqual(b.perches)
     expect(a.perches.length).toBeGreaterThan(0)
+  })
+})
+
+describe('buildGreenery tiling', () => {
+  const flat = { heightAt: () => 0 }
+
+  /** A compact cluster of explicit trees inside one 500 m tile. */
+  function cluster(ox: number): Vec2[] {
+    return Array.from({ length: 120 }, (_, i) => ({ x: ox + (i % 10) * 2, z: Math.floor(i / 10) * 2 }))
+  }
+
+  function instanced(o: THREE.Object3D): THREE.InstancedMesh[] {
+    const out: THREE.InstancedMesh[] = []
+    o.traverse((c) => {
+      const m = c as THREE.InstancedMesh
+      if (m.isInstancedMesh) out.push(m)
+    })
+    return out
+  }
+
+  function tileOf(m: THREE.InstancedMesh): string {
+    const mat = new THREE.Matrix4()
+    m.getMatrixAt(0, mat)
+    const p = new THREE.Vector3().setFromMatrixPosition(mat)
+    return tileIndex(p.x, p.z)
+  }
+
+  it('splits trees across tiles into instanced tile meshes and preserves every instance', () => {
+    const trees = [...cluster(10), ...cluster(610)] // tiles 0:0 and 1:0
+    const { object } = buildGreenery([], trees, flat, 60)
+    const meshes = instanced(object)
+    const tiled = meshes.filter((m) => m.userData.tile === true)
+    expect(tiled.length).toBe(meshes.length)
+    expect(tiled.length).toBeGreaterThan(0)
+    const tiles = new Set(tiled.map(tileOf))
+    expect(tiles.has('0:0')).toBe(true)
+    expect(tiles.has('1:0')).toBe(true)
+
+    const foliageColors = new Set(variantsFor(60).map((v) => v.color))
+    const isFoliage = (m: THREE.InstancedMesh): boolean =>
+      foliageColors.has((m.material as THREE.MeshStandardMaterial).color.getHex())
+    const crowns = tiled.filter(isFoliage)
+    expect(crowns.reduce((s, m) => s + m.count, 0)).toBe(trees.length)
+    // Every tree also carries a trunk instance.
+    expect(tiled.reduce((s, m) => s + m.count, 0)).toBe(trees.length * 2)
+    for (const m of tiled) {
+      expect(m.boundingSphere, 'tile instances need computed bounds').not.toBeNull()
+      expect(m.boundingSphere!.radius).toBeGreaterThan(0)
+    }
+  })
+
+  it('shares the same variant geometry and material between tiles', () => {
+    const trees = [...cluster(10), ...cluster(610)]
+    const { object } = buildGreenery([], trees, flat, 60)
+    const tiled = instanced(object).filter((m) => m.userData.tile === true)
+    const foliageColors = new Set(variantsFor(60).map((v) => v.color))
+    const byColor = new Map<number, THREE.InstancedMesh[]>()
+    for (const m of tiled) {
+      const hex = (m.material as THREE.MeshStandardMaterial).color.getHex()
+      if (!foliageColors.has(hex)) continue
+      const list = byColor.get(hex) ?? []
+      list.push(m)
+      byColor.set(hex, list)
+    }
+    let shared = 0
+    for (const list of byColor.values()) {
+      const a = list.find((m) => tileOf(m) === '0:0')
+      const b = list.find((m) => tileOf(m) === '1:0')
+      if (!a || !b) continue
+      shared++
+      expect(b.geometry).toBe(a.geometry)
+      expect(b.material).toBe(a.material)
+    }
+    expect(shared).toBeGreaterThan(0)
   })
 })
 

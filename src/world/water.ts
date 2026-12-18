@@ -3,6 +3,7 @@ import type { Road, Vec2 } from '../geo/types'
 import type { ElevationProvider } from '../terrain/provider'
 import { roomAt } from './area'
 import { pointInPolygon } from '../physics/collide'
+import { tileBucket } from './tile'
 
 const WATER_OFFSET = 0.2 // sit just above the terrain basin
 /**
@@ -174,7 +175,7 @@ function emitBar(out: number[], a: Vec2, b: Vec2, half: number, yBot: number, yT
  * the triangle count is bounded (≈ 24 triangles per post: a post bar and the rail
  * bar reaching to the next post) and stays even all the way round.
  */
-function emitRailing(out: number[], ring: Vec2[], baseY: number): void {
+function emitRailing(outAt: (x: number, z: number) => number[], ring: Vec2[], baseY: number): void {
   // Perimeter length, to decide whether this body is worth railing and how far
   // apart to space the posts.
   let perim = 0
@@ -215,13 +216,13 @@ function emitRailing(out: number[], ring: Vec2[], baseY: number): void {
     const c = posts[i]
     const d = posts[(i + 1) % posts.length] // next post, wrapping to close the loop
     // Top rail: a level bar from this post to the next, capping them flush.
-    emitBar(out, c, d, half, railY - RAIL_T, railY)
+    emitBar(outAt((c.x + d.x) / 2, (c.z + d.z) / 2), c, d, half, railY - RAIL_T, railY)
     // Post: a plumb bar from the lip up to the rail, its tiny footprint aligned
     // along the rail so post and rail read as one joint.
     const tl = Math.hypot(d.x - c.x, d.z - c.z) || 1
     const hx = ((d.x - c.x) / tl) * half
     const hz = ((d.z - c.z) / tl) * half
-    emitBar(out, { x: c.x - hx, z: c.z - hz }, { x: c.x + hx, z: c.z + hz }, half, baseY, railY)
+    emitBar(outAt(c.x, c.z), { x: c.x - hx, z: c.z - hz }, { x: c.x + hx, z: c.z + hz }, half, baseY, railY)
   }
 }
 
@@ -259,7 +260,7 @@ export function buildWater(water: Vec2[][], provider: ElevationProvider, holes: 
     flatShading: true,
     side: THREE.DoubleSide,
   })
-  const railPos: number[] = []
+  const railBuckets = new Map<string, number[]>()
 
   for (const ring of water) {
     if (ring.length < 3) continue
@@ -287,7 +288,10 @@ export function buildWater(water: Vec2[][], provider: ElevationProvider, holes: 
     const geo = new THREE.ShapeGeometry(shape)
     geo.rotateX(Math.PI / 2) // XY shape → XZ plane, z preserved (no mirror)
     geo.translate(0, level, 0)
-    group.add(new THREE.Mesh(geo, mat))
+    geo.computeBoundingSphere()
+    const surface = new THREE.Mesh(geo, mat)
+    surface.userData.tile = true
+    group.add(surface)
 
     // A stone embankment around the perimeter: a low DRY lip above the waterline,
     // then a WET wall down past the ground so a surface over a sloping bank meets a
@@ -317,18 +321,24 @@ export function buildWater(water: Vec2[][], provider: ElevationProvider, holes: 
     embGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3))
     embGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3))
     embGeo.computeVertexNormals()
-    group.add(new THREE.Mesh(embGeo, emb))
+    embGeo.computeBoundingSphere()
+    const embMesh = new THREE.Mesh(embGeo, emb)
+    embMesh.userData.tile = true
+    group.add(embMesh)
 
     // A low balustrade seated on the dry lip's top edge (`level + EMB_LIP`): posts
-    // spaced by distance and a top rail, all bars appended to the shared buffer.
-    emitRailing(railPos, ring, level + EMB_LIP)
+    // spaced by distance and a top rail, each bar bucketed into its tile.
+    emitRailing((x, z) => tileBucket(railBuckets, x, z, () => []), ring, level + EMB_LIP)
   }
-  // One merged mesh for every water body's railing — a single draw for the lot.
-  if (railPos.length) {
+  // One merged mesh per tile for every water body's railing, sharing one material.
+  for (const positions of railBuckets.values()) {
     const railGeo = new THREE.BufferGeometry()
-    railGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(railPos), 3))
+    railGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3))
     railGeo.computeVertexNormals()
-    group.add(new THREE.Mesh(railGeo, railMat))
+    railGeo.computeBoundingSphere()
+    const railMesh = new THREE.Mesh(railGeo, railMat)
+    railMesh.userData.tile = true
+    group.add(railMesh)
   }
   return group
 }

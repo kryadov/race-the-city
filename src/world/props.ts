@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import type { Prop, PropKind, Vec2 } from '../geo/types'
 import type { ElevationProvider } from '../terrain/provider'
+import { tileBucket } from './tile'
 
 type Part = { geo: THREE.BufferGeometry; mat: THREE.Material }
 
@@ -200,14 +201,23 @@ export function buildProps(props: Prop[], provider: ElevationProvider): THREE.Ob
     variants.forEach((variant, vi) => {
       const bucket = buckets[vi]
       if (!bucket.length) return
-      for (const part of variant.parts()) {
-        const mesh = new THREE.InstancedMesh(part.geo, part.mat, bucket.length)
-        bucket.forEach((p, i) => {
-          pos.set(p.at.x, provider.heightAt(p.at.x, p.at.z), p.at.z)
-          mesh.setMatrixAt(i, m.compose(pos, q, one))
-        })
-        mesh.instanceMatrix.needsUpdate = true
-        group.add(mesh)
+      // Split the variant's props by tile, but build each part's geometry and
+      // material ONCE so every tile's InstancedMesh shares them.
+      const tiles = new Map<string, Prop[]>()
+      for (const p of bucket) tileBucket(tiles, p.at.x, p.at.z, () => []).push(p)
+      const parts = variant.parts()
+      for (const part of parts) {
+        for (const tileProps of tiles.values()) {
+          const mesh = new THREE.InstancedMesh(part.geo, part.mat, tileProps.length)
+          tileProps.forEach((p, i) => {
+            pos.set(p.at.x, provider.heightAt(p.at.x, p.at.z), p.at.z)
+            mesh.setMatrixAt(i, m.compose(pos, q, one))
+          })
+          mesh.instanceMatrix.needsUpdate = true
+          mesh.userData.tile = true
+          mesh.computeBoundingSphere()
+          group.add(mesh)
+        }
       }
     })
   }

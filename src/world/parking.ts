@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import type { Vec2 } from '../geo/types'
 import type { ElevationProvider } from '../terrain/provider'
 import { pointInPolygon } from '../physics/collide'
+import { tileBucket } from './tile'
 
 const SURFACE_Y = 0.12 // just over the ground
 const PAINT_Y = 0.16 // and the paint just over that
@@ -94,32 +95,38 @@ export function buildParking(parking: Vec2[][], provider: ElevationProvider): TH
     }
     pos.needsUpdate = true
     geo.computeVertexNormals()
-    group.add(new THREE.Mesh(geo, tarmac))
+    geo.computeBoundingSphere()
+    const tarmacMesh = new THREE.Mesh(geo, tarmac)
+    tarmacMesh.userData.tile = true
+    group.add(tarmacMesh)
 
     const angle = ringAngle(ring)
     for (const bay of bayLines(ring)) allBays.push({ bay, angle })
   }
 
   if (allBays.length) {
-    // One thin stripe per bay divider.
+    // One thin stripe per bay divider, grouped by tile with shared geometry and material.
     const lineGeo = new THREE.BoxGeometry(0.12, 0.02, BAY_L * 0.9)
-    const lineMesh = new THREE.InstancedMesh(
-      lineGeo,
-      new THREE.MeshStandardMaterial({ color: 0xd8d8cc, flatShading: true }),
-      allBays.length,
-    )
+    const lineMat = new THREE.MeshStandardMaterial({ color: 0xd8d8cc, flatShading: true })
+    const tiles = new Map<string, { bay: Bay; angle: number }[]>()
+    for (const entry of allBays) tileBucket(tiles, entry.bay.x, entry.bay.z, () => []).push(entry)
     const m = new THREE.Matrix4()
     const q = new THREE.Quaternion()
     const p = new THREE.Vector3()
     const one = new THREE.Vector3(1, 1, 1)
     const up = new THREE.Vector3(0, 1, 0)
-    allBays.forEach(({ bay, angle }, i) => {
-      q.setFromAxisAngle(up, -angle)
-      p.set(bay.x, provider.heightAt(bay.x, bay.z) + PAINT_Y, bay.z)
-      lineMesh.setMatrixAt(i, m.compose(p, q, one))
-    })
-    lineMesh.instanceMatrix.needsUpdate = true
-    group.add(lineMesh)
+    for (const tileBays of tiles.values()) {
+      const lineMesh = new THREE.InstancedMesh(lineGeo, lineMat, tileBays.length)
+      tileBays.forEach(({ bay, angle }, i) => {
+        q.setFromAxisAngle(up, -angle)
+        p.set(bay.x, provider.heightAt(bay.x, bay.z) + PAINT_Y, bay.z)
+        lineMesh.setMatrixAt(i, m.compose(p, q, one))
+      })
+      lineMesh.instanceMatrix.needsUpdate = true
+      lineMesh.userData.tile = true
+      lineMesh.computeBoundingSphere()
+      group.add(lineMesh)
+    }
   }
   return group
 }

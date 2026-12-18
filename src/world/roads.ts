@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import type { Railway, Road, RoadKind, Vec2 } from '../geo/types'
 import { densify } from './polyline'
+import { tileBucket } from './tile'
 import type { ElevationProvider } from '../terrain/provider'
 
 const WIDTHS: Record<RoadKind, number> = {
@@ -93,12 +94,30 @@ export interface RoadStyle {
 /** Builds continuous mitered ribbons along each road, following terrain height. */
 export function buildRoads(roads: Road[], provider: ElevationProvider, style: RoadStyle = {}): THREE.Object3D {
   const lift = style.lift ?? 0
-  const positions: number[] = []
+  const color = style.color ?? 0x5b5c62 // tarmac grey, not a hole in the ground
   const y = (v: Vec2): number => provider.heightAt(v.x, v.z) + ROAD_Y_OFFSET + lift
+  // One merged ribbon per 500 m tile, keyed by each segment's midpoint.
+  const buckets = new Map<string, number[]>()
   for (const road of roads) {
-    emitRibbon(positions, offsetsForPolyline(densify(road.points, RIBBON_STEP), roadWidth(road.kind) / 2), y)
+    const pts = densify(road.points, RIBBON_STEP)
+    const sides = offsetsForPolyline(pts, roadWidth(road.kind) / 2)
+    for (let j = 0; j < sides.length - 1; j++) {
+      const mx = (pts[j].x + pts[j + 1].x) / 2
+      const mz = (pts[j].z + pts[j + 1].z) / 2
+      const out = tileBucket(buckets, mx, mz, () => [])
+      emitRibbon(out, [sides[j], sides[j + 1]], (v) => y(v))
+    }
   }
-  return ribbonMesh(positions, style.color ?? 0x5b5c62) // tarmac grey, not a hole in the ground
+  const group = new THREE.Group()
+  if (!buckets.size) return group
+  const mat = new THREE.MeshStandardMaterial({ color, flatShading: true, side: THREE.DoubleSide })
+  for (const positions of buckets.values()) {
+    const mesh = ribbonMesh(positions, color, mat)
+    mesh.userData.tile = true
+    mesh.receiveShadow = true // the caller used to flag the single roads mesh
+    group.add(mesh)
+  }
+  return group
 }
 
 /** Standard gauge, rail centre to rail centre. */
@@ -159,43 +178,64 @@ function tiesAlong(points: Vec2[], gap: number): { x: number; z: number; angle: 
  */
 export function buildRailways(railways: Railway[], provider: ElevationProvider): THREE.Object3D {
   const group = new THREE.Group()
-  const ballast: number[] = []
-  const rails: number[] = []
+  const ballastBuckets = new Map<string, number[]>()
+  const railBuckets = new Map<string, number[]>()
   const ties: { x: number; z: number; angle: number }[] = []
 
   for (const line of railways) {
     if (line.tunnel) continue
     const pts = densify(line.points, RIBBON_STEP)
-    emitRibbon(ballast, offsetsForPolyline(pts, BALLAST_W / 2), (v) => provider.heightAt(v.x, v.z) + BALLAST_Y)
+    const ballastSides = offsetsForPolyline(pts, BALLAST_W / 2)
+    const leftRail = bandBetween(pts, GAUGE / 2 - RAIL_W / 2, GAUGE / 2 + RAIL_W / 2)
+    const rightRail = bandBetweenRight(pts, GAUGE / 2 - RAIL_W / 2, GAUGE / 2 + RAIL_W / 2)
+    const ballastY = (v: Vec2): number => provider.heightAt(v.x, v.z) + BALLAST_Y
     const railY = (v: Vec2): number => provider.heightAt(v.x, v.z) + RAILHEAD_Y
-    emitRibbon(rails, bandBetween(pts, GAUGE / 2 - RAIL_W / 2, GAUGE / 2 + RAIL_W / 2), railY)
-    emitRibbon(rails, bandBetweenRight(pts, GAUGE / 2 - RAIL_W / 2, GAUGE / 2 + RAIL_W / 2), railY)
+    for (let j = 0; j < pts.length - 1; j++) {
+      const mx = (pts[j].x + pts[j + 1].x) / 2
+      const mz = (pts[j].z + pts[j + 1].z) / 2
+      emitRibbon(tileBucket(ballastBuckets, mx, mz, () => []), [ballastSides[j], ballastSides[j + 1]], (v) => ballastY(v))
+      const railsOut = tileBucket(railBuckets, mx, mz, () => [])
+      emitRibbon(railsOut, [leftRail[j], leftRail[j + 1]], (v) => railY(v))
+      emitRibbon(railsOut, [rightRail[j], rightRail[j + 1]], (v) => railY(v))
+    }
     ties.push(...tiesAlong(pts, SLEEPER_GAP))
   }
 
-  if (ballast.length) group.add(ribbonMesh(ballast, 0x6b6259))
-  if (rails.length) group.add(ribbonMesh(rails, 0x9aa0a8))
+  const addRibbonTiles = (buckets: Map<string, number[]>, color: number): void => {
+    if (!buckets.size) return
+    const mat = new THREE.MeshStandardMaterial({ color, flatShading: true, side: THREE.DoubleSide })
+    for (const positions of buckets.values()) {
+      const mesh = ribbonMesh(positions, color, mat)
+      mesh.userData.tile = true
+      group.add(mesh)
+    }
+  }
+  addRibbonTiles(ballastBuckets, 0x6b6259)
+  addRibbonTiles(railBuckets, 0x9aa0a8)
 
   if (ties.length) {
-    // One instanced draw for every sleeper in the city.
+    // One instanced draw per tile for the sleepers, sharing geometry and material.
     const geo = new THREE.BoxGeometry(0.24, 0.1, GAUGE + 0.5)
-    const mesh = new THREE.InstancedMesh(
-      geo,
-      new THREE.MeshStandardMaterial({ color: 0x4a3b2c, flatShading: true }),
-      ties.length,
-    )
+    const mat = new THREE.MeshStandardMaterial({ color: 0x4a3b2c, flatShading: true })
+    const buckets = new Map<string, { x: number; z: number; angle: number }[]>()
+    for (const t of ties) tileBucket(buckets, t.x, t.z, () => []).push(t)
     const m = new THREE.Matrix4()
     const q = new THREE.Quaternion()
     const p = new THREE.Vector3()
     const one = new THREE.Vector3(1, 1, 1)
     const up = new THREE.Vector3(0, 1, 0)
-    ties.forEach((t, i) => {
-      q.setFromAxisAngle(up, -t.angle)
-      p.set(t.x, provider.heightAt(t.x, t.z) + SLEEPER_Y, t.z)
-      mesh.setMatrixAt(i, m.compose(p, q, one))
-    })
-    mesh.instanceMatrix.needsUpdate = true
-    group.add(mesh)
+    for (const tileTies of buckets.values()) {
+      const mesh = new THREE.InstancedMesh(geo, mat, tileTies.length)
+      tileTies.forEach((t, i) => {
+        q.setFromAxisAngle(up, -t.angle)
+        p.set(t.x, provider.heightAt(t.x, t.z) + SLEEPER_Y, t.z)
+        mesh.setMatrixAt(i, m.compose(p, q, one))
+      })
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.userData.tile = true
+      mesh.computeBoundingSphere()
+      group.add(mesh)
+    }
   }
   return group
 }
@@ -215,11 +255,13 @@ export function emitRibbon(out: number[], sides: RibbonSide[], y: (v: Vec2, i: n
   }
 }
 
-export function ribbonMesh(positions: number[], color: number): THREE.Mesh {
+export function ribbonMesh(positions: number[], color: number, material?: THREE.Material): THREE.Mesh {
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   geo.computeVertexNormals()
-  return new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, flatShading: true, side: THREE.DoubleSide }))
+  geo.computeBoundingSphere()
+  const mat = material ?? new THREE.MeshStandardMaterial({ color, flatShading: true, side: THREE.DoubleSide })
+  return new THREE.Mesh(geo, mat)
 }
 
 function push(out: number[], p: Vec2, y: number): void {

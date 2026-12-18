@@ -25,6 +25,16 @@ const grid = (n: number): Vec2[] =>
 const inst = (g: THREE.Object3D, name: string): THREE.InstancedMesh | undefined =>
   g.getObjectByName(name) as THREE.InstancedMesh | undefined
 
+/** Total instances across every tile mesh carrying `name`. */
+const total = (g: THREE.Object3D, name: string): number => {
+  let n = 0
+  g.traverse((o) => {
+    const im = o as THREE.InstancedMesh
+    if (im.isInstancedMesh && im.name === name) n += im.count
+  })
+  return n
+}
+
 /** A closed axis-aligned rectangle ring covering [x0,x1] × [z0,z1]. */
 const rect = (x0: number, z0: number, x1: number, z1: number): Vec2[] => [
   { x: x0, z: z0 }, { x: x1, z: z0 }, { x: x1, z: z1 }, { x: x0, z: z1 },
@@ -62,7 +72,8 @@ describe('buildStreetFurniture', () => {
     ]
     const g = buildStreetFurniture(benches, [], [], flat, makeRng(1), water, island)
     // 2 of the 3 benches survive (bank + island); the one in the river is gone.
-    expect(inst(g, 'bench-frame')!.count).toBe(2)
+    // They sit in different tiles, so sum across the tile meshes.
+    expect(total(g, 'bench-frame')).toBe(2)
   })
 
   it('always seats a figure on the waterside benches, whatever the occupancy roll', () => {
@@ -157,18 +168,24 @@ describe('buildStreetFurniture', () => {
     const street: Vec2[] = Array.from({ length: 12 }, (_, i) => ({ x: 20 + i * 15, z: 4 })) // 4m off the kerb
     const park: Vec2[] = Array.from({ length: 400 }, (_, i) => ({ x: (i % 20) * 6, z: 500 + Math.floor(i / 20) * 6 }))
     const g = buildStreetFurniture([...park, ...street], [], [road], flat, makeRng(1))
-    const frame = inst(g, 'bench-frame')!
-    expect(frame.count, 'benches are emitted at all').toBeGreaterThan(0)
+    const frames: THREE.InstancedMesh[] = []
+    g.traverse((o) => {
+      const im = o as THREE.InstancedMesh
+      if (im.isInstancedMesh && im.name === 'bench-frame') frames.push(im)
+    })
+    expect(frames.length, 'benches are emitted at all').toBeGreaterThan(0)
 
     // Street benches sit by the road (small |z|); park benches are 500m+ away. So
     // the count near the road is exactly the street benches that survived the cap.
     const m = new THREE.Matrix4()
     const pos = new THREE.Vector3()
     let nearStreet = 0
-    for (let i = 0; i < frame.count; i++) {
-      frame.getMatrixAt(i, m)
-      pos.setFromMatrixPosition(m)
-      if (Math.abs(pos.z) < 50) nearStreet++
+    for (const frame of frames) {
+      for (let i = 0; i < frame.count; i++) {
+        frame.getMatrixAt(i, m)
+        pos.setFromMatrixPosition(m)
+        if (Math.abs(pos.z) < 50) nearStreet++
+      }
     }
     expect(nearStreet, 'every street bench survives a park-heavy cap').toBe(street.length)
   })

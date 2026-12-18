@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { roadWidth, offsetsForPolyline } from '../../src/world/roads'
+import * as THREE from 'three'
+import { roadWidth, offsetsForPolyline, buildRoads } from '../../src/world/roads'
+import { tileIndex } from '../../src/world/tile'
+import type { Road } from '../../src/geo/types'
 
 describe('roadWidth', () => {
   it('makes motorways wider than residential streets', () => {
@@ -51,5 +54,65 @@ describe('offsetsForPolyline (mitered ribbon edges)', () => {
     const corner = s[1]
     const miterLen = Math.hypot(corner.left.x - 10, corner.left.z - 0)
     expect(miterLen).toBeLessThanOrEqual(2 * 4 + 1e-6) // hw * MITER_LIMIT
+  })
+})
+
+describe('buildRoads tiling', () => {
+  const flat = { heightAt: () => 0 }
+  const roadAt = (z: number): Road => ({
+    points: [{ x: 0, z }, { x: 100, z }],
+    kind: 'residential',
+  })
+
+  /** Every tile-tagged mesh under a built layer. */
+  function tileMeshes(o: THREE.Object3D): THREE.Mesh[] {
+    const out: THREE.Mesh[] = []
+    o.traverse((c) => {
+      const m = c as THREE.Mesh
+      if (m.geometry && m.userData.tile === true) out.push(m)
+    })
+    return out
+  }
+
+  /** The tile a merged mesh sits in, from its computed bounds. */
+  function meshTile(m: THREE.Mesh): string {
+    const g = m.geometry
+    if (!g.boundingSphere) g.computeBoundingSphere()
+    const c = g.boundingSphere!.center
+    return tileIndex(c.x, c.z)
+  }
+
+  function trianglesOf(o: THREE.Object3D): number {
+    let n = 0
+    for (const m of tileMeshes(o)) {
+      const g = m.geometry
+      const idx = g.getIndex()
+      n += idx ? idx.count / 3 : g.getAttribute('position').count / 3
+    }
+    return n
+  }
+
+  it('splits far-apart roads into tile-tagged meshes in different tiles', () => {
+    const far = buildRoads([roadAt(10), roadAt(1210)], flat)
+    const meshes = tileMeshes(far)
+    expect(meshes.length).toBeGreaterThanOrEqual(2)
+    const tiles = new Set(meshes.map(meshTile))
+    expect(tiles.size).toBeGreaterThanOrEqual(2)
+    expect(tiles.has('0:0')).toBe(true)
+    expect(tiles.has('0:2')).toBe(true)
+  })
+
+  it('keeps the same triangle count whether roads are tiled apart or together', () => {
+    const far = buildRoads([roadAt(10), roadAt(1210)], flat)
+    const near = buildRoads([roadAt(10), roadAt(30)], flat)
+    expect(trianglesOf(far)).toBeGreaterThan(0)
+    expect(trianglesOf(far)).toBe(trianglesOf(near))
+  })
+
+  it('shares one material across the road tiles', () => {
+    const meshes = tileMeshes(buildRoads([roadAt(10), roadAt(1210)], flat))
+    expect(meshes.length).toBeGreaterThanOrEqual(2)
+    const mats = new Set(meshes.map((m) => m.material))
+    expect(mats.size).toBe(1)
   })
 })
