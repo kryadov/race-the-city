@@ -6,6 +6,13 @@ you play-test that version.
 > Keep this current: every release adds an entry here in the same change as the version bump
 > (see AGENTS.md). The recent entries carry a "what to look for" so a new feature is easy to find.
 
+## v0.151.0 — smooth plane banking
+- **Fixed: the plane's wings snapped into and out of a turn.** Pressing or releasing A/D
+  instantly set the full bank angle, so the wings visibly jerked. The roll now eases in
+  smoothly while you hold the turn and levels back out gently when you release it.
+- 👀 Pick the plane under Air, hold A/D in the air: the wings should roll smoothly into the
+  turn and back to level after release, without snapping.
+
 ## v0.150.0 — flight: plane and helicopter
 - **Two new aircraft, a ✈ plane and a 🚁 helicopter, in the picker's new Air group.** **W/S**
   throttle forward and back, **A/D** steer (the plane banks into turns), and **Space** climbs /

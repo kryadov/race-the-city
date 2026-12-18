@@ -104,7 +104,8 @@ fountain or statue mid-jump.
 
 Both can **take off from and land anywhere**: terrain, streets, a bridge deck or a rooftop.
 
-- **Plane** — needs forward speed to lift off (about 32 m/s), banks into turns, climbs / pitches
+- **Plane** — needs forward speed to lift off (about 32 m/s), banks smoothly into turns (wings
+  ease in and level back out after release), climbs / pitches
   nose-up with **Space** and pitches nose-down with **Shift / C**. Slow below lift speed in the air
   and it stalls and sinks; hit the ground too hard and it bounces instead of landing. In a fresh
   city it starts in clear air ~60 m above the start pose; picked mid-session it spawns ~60 m above
