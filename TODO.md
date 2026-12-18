@@ -3,6 +3,14 @@
 Backlog of ideas for Race the City. Shipped features live in the git tags / releases
 (v0.1.0 … current); this file tracks what's next.
 
+## Next — rooftop clutter for the air view (requested 2026-12-19, target 0.153.0)
+- [ ] **Rooftop objects (AC units, vents/pipes, chimneys, antennas, skylights)** — from the air the
+      flat roofs look bare; dress them with a few low-poly objects. Must not cost frame time:
+      instanced only (shared geom/material per kind), deterministic seed per building footprint,
+      small roofs skipped, capped per building and city, bucketed into the existing 500 m tiles and
+      culled with them, neon flips materials like other instanced props. See
+      `docs/superpowers/plans/2026-12-19-rooftop-props.md`.
+
 ## 🎮 Play-test backlog — 2026-07-19 (live session)
 Asked during a play-test; deferred here so they aren't lost. Ship order: bugs first, then polish.
 
