@@ -6,6 +6,20 @@ you play-test that version.
 > Keep this current: every release adds an entry here in the same change as the version bump
 > (see AGENTS.md). The recent entries carry a "what to look for" so a new feature is easy to find.
 
+## v0.153.0 — rooftop clutter for the air view
+- **Roofs now have detail** — air-conditioning units, vent pipes, chimneys and antennas on flat
+  roofs, so flying over the city no longer looks like a field of bare slabs. Placement is
+  deterministic per building footprint (seeded, inset from the roof edges, spacing checked, tiny
+  roofs skipped, capped per roof and at 4,000 props per city).
+- **Built for performance** — four shared low-poly geometries/materials rendered as one
+  `InstancedMesh` per kind per 500 m tile, culled with the rest of the world; no colliders, no
+  shadow casting, and they flip to glowing wireframe in neon mode with the rest of the props.
+- Also removed the `PCFSoftShadowMap` console warning (Three.js dropped it; shadows use
+  `PCFShadowMap`).
+- 👀 Fly over a downtown in the plane or helicopter: roofs should show a few varied AC units,
+  vents, chimneys and antennas, sitting inside roof edges, and FPS should stay where 0.152 was;
+  check neon mode too.
+
 ## v0.152.1 — fix: cities load again under Overpass rate limits
 - **Fixed: almost no city would load.** The 0.152.0 adaptive-radius probe sent six concurrent
   Overpass count requests before every city fetch; Overpass rate-limits parallel slots per client,
