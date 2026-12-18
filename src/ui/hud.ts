@@ -18,6 +18,10 @@ export interface Hud {
   setCity(name: string): void
   /** Pause-only debug line (car x/z + heading), or null to hide it. */
   setDebug(text: string | null): void
+  /** Altitude above ground in metres, shown in the HUD, or null to hide it. */
+  setAltitude(metres: number | null): void
+  /** Show/hide the airspace boundary warning banner. */
+  setAirWarning(on: boolean): void
   setVisible(on: boolean): void
 }
 
@@ -132,7 +136,7 @@ const buildDial = (ticks: number, redFrom: number | null, display: number = DISP
  * pause-only debug readout sits below that. Pulled out as data so the order is
  * pinned by a test and can't drift on a future edit.
  */
-export const HUD_STACK = ['tacho', 'speedo', 'city', 'debug'] as const
+export const HUD_STACK = ['tacho', 'speedo', 'city', 'altitude', 'debug'] as const
 export type HudRow = (typeof HUD_STACK)[number]
 
 /** Compact speedometer gauge (fixed size), the tacho above it and the city name below. */
@@ -142,6 +146,7 @@ export function createHud(root: HTMLElement, initialUnits: Units = 'km'): Hud {
   let rpm = 0
   let metres = 0
   let fuel = 1
+  let altitudeM: number | null = null
   const box = document.createElement('div')
   box.style.cssText =
     `position:absolute;bottom:16px;left:16px;width:${DISPLAY}px;pointer-events:none;text-align:center;` +
@@ -163,6 +168,13 @@ export function createHud(root: HTMLElement, initialUnits: Units = 'km'): Hud {
   city.style.cssText =
     'font-size:12px;color:rgba(255,255,255,.8);margin-top:-6px;overflow:hidden;' +
     'text-overflow:ellipsis;white-space:nowrap;text-shadow:0 1px 3px rgba(0,0,0,.7)'
+
+  // Altitude readout for aircraft: hidden unless a flight altitude is set.
+  const altitude = document.createElement('div')
+  altitude.dataset.role = 'altitude'
+  altitude.style.cssText =
+    'display:none;font-size:12px;color:rgba(255,255,255,.9);margin-top:2px;' +
+    'font-variant-numeric:tabular-nums;text-shadow:0 1px 3px rgba(0,0,0,.7)'
 
   // The tachometer rides directly above the speedometer as the smaller, secondary
   // dial, so the two read as one instrument cluster. Its needle and readout are
@@ -205,6 +217,17 @@ export function createHud(root: HTMLElement, initialUnits: Units = 'km'): Hud {
   odo.style.marginTop = '0'
   fuelBox.append(odo, fuelRow)
 
+  // Airspace boundary banner: centred near the top, shown only while near the
+  // soft edge in flight. Text follows the language via paint().
+  const airWarning = document.createElement('div')
+  airWarning.dataset.role = 'airWarning'
+  airWarning.style.cssText =
+    'position:absolute;top:18px;left:50%;transform:translateX(-50%);padding:6px 14px;' +
+    'border-radius:6px;background:rgba(224,80,58,.88);color:#fff;font:600 13px system-ui,sans-serif;' +
+    'white-space:nowrap;pointer-events:none;display:none;text-shadow:0 1px 2px rgba(0,0,0,.5);z-index:2'
+  airWarning.textContent = t('air.turnBack')
+  airWarning.style.display = 'none'
+
   const paint = (): void => {
     // The needle tracks true speed; only the readout changes with units.
     const frac = Math.max(0, Math.min(1, kmh / MAX_KMH))
@@ -226,16 +249,25 @@ export function createHud(root: HTMLElement, initialUnits: Units = 'km'): Hud {
     // Amber then red: the colour is the warning, since there is no room here for
     // words and nobody reads a number on a bar anyway.
     level.style.background = fuel > LOW ? '#5ad07a' : fuel > LOW / 2 ? '#e8b23a' : '#e0503a'
+    if (altitudeM === null) {
+      altitude.textContent = ''
+      altitude.style.display = 'none'
+    } else {
+      altitude.textContent = `${t('hud.altitude')} ${Math.round(altitudeM)} m`
+      altitude.style.display = 'block'
+    }
+    airWarning.textContent = t('air.turnBack')
   }
   paint()
   onLangChange(paint)
 
-  // Append in HUD_STACK order (tacho, speedo, city, debug) so the city label lands
-  // under the dial. The map keys must cover HUD_STACK — enforced by its type.
-  const rows: Record<HudRow, Element> = { tacho: tacho.svg, speedo: svg, city, debug }
+  // Append in HUD_STACK order (tacho, speedo, city, altitude, debug) so the city
+  // label lands under the dial. The map keys must cover HUD_STACK — enforced by its type.
+  const rows: Record<HudRow, Element> = { tacho: tacho.svg, speedo: svg, city, altitude, debug }
   for (const key of HUD_STACK) box.append(rows[key])
   root.appendChild(box)
   root.appendChild(fuelBox)
+  root.appendChild(airWarning)
 
   return {
     setSpeed(v) {
@@ -264,6 +296,13 @@ export function createHud(root: HTMLElement, initialUnits: Units = 'km'): Hud {
     setDebug(text) {
       debug.textContent = text ?? ''
       debug.style.display = text ? 'block' : 'none'
+    },
+    setAltitude(v) {
+      altitudeM = v
+      paint()
+    },
+    setAirWarning(on) {
+      airWarning.style.display = on ? 'block' : 'none'
     },
     setVisible(on) {
       box.style.display = on ? 'block' : 'none'

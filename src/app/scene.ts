@@ -152,6 +152,17 @@ const MAX_STEER_YAW = 0.5
 // rotor runs faster than the main, as a real one does.
 const MAIN_ROTOR_RATE = 16
 const TAIL_ROTOR_RATE = 34
+// Plane propeller spin about the nose axis (local X), radians/second.
+const PROP_RATE = 34
+
+/**
+ * Scale applied to the chase camera's back/up offset when flying, by height
+ * above the ground: 1 on the ground, growing to 1.8× at 180 m up and capping
+ * there, so the plane/helicopter stays framed from higher and further back.
+ */
+export function flightCamScale(y: number, groundY: number): number {
+  return 1 + Math.min(1, Math.max(0, (y - groundY) / 180)) * 0.8
+}
 
 // Hover flight feel. The craft pitches nose-DOWN into its travel (a real helicopter
 // tips the disc the way it goes), by a small angle that grows with speed and caps;
@@ -197,6 +208,8 @@ export function syncCamera(
   level = false,
   steer = 0,
   tumble = 0,
+  bank = 0,
+  flight = false,
 ): void {
   // Forward ground speed — the wheels roll by it below, and the hover craft leans
   // and bobs by it here.
@@ -220,8 +233,10 @@ export function syncCamera(
   basis.makeBasis(nFwd, nUp, nRight)
   stage.carMesh.quaternion.setFromRotationMatrix(basis)
   // Bank into the corner: the basis puts local +x along forward, so a roll about
-  // local +x tips the model's up-vector toward its right (+z).
-  if (lean !== 0) stage.carMesh.quaternion.multiply(leanQuat.setFromAxisAngle(FWD_AXIS, lean))
+  // local +x tips the model's up-vector toward its right (+z). Aircraft add their
+  // flight bank onto the same roll.
+  const roll = lean + bank
+  if (roll !== 0) stage.carMesh.quaternion.multiply(leanQuat.setFromAxisAngle(FWD_AXIS, roll))
   // Flip through a big jump: a pitch about the car's own right axis, on top of the
   // slope basis (which is held level while airborne, so the flip reads clean).
   if (tumble !== 0) stage.carMesh.quaternion.multiply(tumbleQuat.setFromAxisAngle(RIGHT_AXIS, tumble))
@@ -236,17 +251,26 @@ export function syncCamera(
   // right is +z, so a right lock without this points the wheels left.
   const yaw = -steer * MAX_STEER_YAW
   stage.carMesh.traverse((o) => {
-    const d = o.userData as { wheelRadius?: number; steers?: boolean; spinY?: boolean; spinZ?: boolean }
+    const d = o.userData as {
+      wheelRadius?: number
+      steers?: boolean
+      spinY?: boolean
+      spinZ?: boolean
+      spinX?: boolean
+    }
     if (d.wheelRadius) o.rotation.z -= (forward / d.wheelRadius) * dt
     if (d.steers) o.rotation.y = yaw
     // Helicopter rotors: a constant whirl, not tied to ground speed — the main
     // rotor about its vertical mast, the tail rotor in its own vertical plane.
     if (d.spinY) o.rotation.y += MAIN_ROTOR_RATE * dt
     if (d.spinZ) o.rotation.z += TAIL_ROTOR_RATE * dt
+    // Plane propeller: spins about the nose axis (local +x).
+    if (d.spinX) o.rotation.x += PROP_RATE * dt
   })
 
   const d = stage.camDist * stage.camDistScale
-  const back = 14 * d, up = 7 * d
+  const camScale = flight ? flightCamScale(car.y, provider.heightAt(car.x, car.z)) : 1
+  const back = 14 * d * camScale, up = 7 * d * camScale
   camPos.set(car.x - Math.cos(car.heading) * back, car.y + up, car.z - Math.sin(car.heading) * back)
   // Exponential smoothing: equal easing per real second regardless of frame rate.
   const t = 1 - Math.exp(-CAM_SMOOTH_K * dt)

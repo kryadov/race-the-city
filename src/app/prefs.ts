@@ -2,6 +2,7 @@ import type { WeatherSetting } from './weather'
 import type { Quality } from './scene'
 import type { Units } from '../ui/hud'
 import type { TimeMode } from './daynight'
+import { VEHICLE_TYPES, type VehicleType } from '../vehicle/vehicles'
 
 const UNITS_KEY = 'rtc.units'
 
@@ -169,6 +170,12 @@ export interface Session {
   heading: number
   /** Total distance driven, in metres. */
   dist?: number
+  /** Vehicle in play (absent in legacy saves — fall back to the default car). */
+  vehicle?: VehicleType
+  /** Altitude (world Y) while in an aircraft; absent for ground vehicles. */
+  y?: number
+  /** Vertical speed (m/s) while in an aircraft. */
+  vy?: number
 }
 
 /** The last city + car pose, so a reload resumes where the player left off. */
@@ -177,7 +184,23 @@ export function getSession(): Session | null {
     const s = localStorage.getItem(SESSION_KEY)
     if (!s) return null
     const o = JSON.parse(s) as Session
-    if (typeof o.city === 'string' && Number.isFinite(o.x) && Number.isFinite(o.z) && Number.isFinite(o.heading)) return o
+    if (!(typeof o.city === 'string' && Number.isFinite(o.x) && Number.isFinite(o.z) && Number.isFinite(o.heading))) {
+      return null
+    }
+    // Rebuild only known, well-typed fields: legacy saves (no vehicle/altitude)
+    // stay valid, and a corrupt optional field is dropped instead of rejecting
+    // the whole save.
+    const out: Session = { city: o.city, x: o.x, z: o.z, heading: o.heading }
+    if (Number.isFinite(o.dist)) out.dist = o.dist
+    if (
+      typeof o.vehicle === 'string' &&
+      (VEHICLE_TYPES as readonly string[]).includes(o.vehicle)
+    ) {
+      out.vehicle = o.vehicle as VehicleType
+    }
+    if (Number.isFinite(o.y)) out.y = o.y
+    if (Number.isFinite(o.vy)) out.vy = o.vy
+    return out
   } catch {
     /* ignore */
   }

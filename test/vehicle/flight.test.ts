@@ -12,6 +12,7 @@ import {
   HELI_LAND_MAX_VY,
   HELI_HOVER_SINK,
   GROUND_EPS,
+  flightSpawn,
 } from '../../src/vehicle/flight'
 import { VEHICLES } from '../../src/vehicle/vehicles'
 import { SpatialGrid } from '../../src/physics/grid'
@@ -22,6 +23,19 @@ const grid = new SpatialGrid([], 25)
 const flat = new FlatProvider()
 const air = airspaceFor(990, 0, 0)
 const noInput = { throttle: 0, steer: 0, brake: false, lift: 0 }
+
+describe('flightSpawn', () => {
+  it('spawns aircraft clear of a roof', () => {
+    expect(flightSpawn('plane', 5, 6, 1, 10, 80)).toEqual({ x: 5, z: 6, y: 140, heading: 1 })
+    expect(flightSpawn('helicopter', 5, 6, 1, 10, 80).y).toBe(90)
+    expect(flightSpawn('plane', 5, 6, 1, 10, null).y).toBe(70)
+  })
+
+  it('clears the terrain when the ground is higher than the roof', () => {
+    expect(flightSpawn('helicopter', 0, 0, 0, 50, 20).y).toBe(60)
+    expect(flightSpawn('plane', 0, 0, 0, 50, null).y).toBe(110)
+  })
+})
 
 describe('flight constants', () => {
   it('are pinned to the tuned values', () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { getMinimapZoom, setMinimapZoom, getFuelRate, setFuelRate } from '../../src/app/prefs'
+import { getMinimapZoom, setMinimapZoom, getFuelRate, setFuelRate, getSession, setSession } from '../../src/app/prefs'
 
 // The test env is 'node' (no DOM), so stand up a tiny in-memory localStorage.
 beforeEach(() => {
@@ -50,5 +50,35 @@ describe('fuel-rate pref', () => {
     expect(getFuelRate()).toBe(1)
     localStorage.setItem('rtc.fuelRate', '-2')
     expect(getFuelRate()).toBe(1)
+  })
+})
+
+describe('session vehicle + flight fields', () => {
+  it('round-trips vehicle, altitude and vertical speed', () => {
+    setSession({ city: 'X', x: 1, z: 2, heading: 0, vehicle: 'plane', y: 120, vy: 3 })
+    expect(getSession()).toEqual({ city: 'X', x: 1, z: 2, heading: 0, vehicle: 'plane', y: 120, vy: 3 })
+  })
+
+  it('keeps a legacy save without vehicle/altitude fields valid', () => {
+    localStorage.setItem('rtc.session', JSON.stringify({ city: 'X', x: 1, z: 2, heading: 0, dist: 42 }))
+    const s = getSession()
+    expect(s).not.toBeNull()
+    expect(s!.city).toBe('X')
+    expect(s!.dist).toBe(42)
+    expect(s!.vehicle).toBeUndefined()
+    expect(s!.y).toBeUndefined()
+    expect(s!.vy).toBeUndefined()
+  })
+
+  it('rejects a session whose required pose fields are invalid', () => {
+    localStorage.setItem('rtc.session', JSON.stringify({ city: 'X', x: 'oops', z: 2, heading: 0 }))
+    expect(getSession()).toBeNull()
+  })
+
+  it('ignores a malformed optional vehicle instead of rejecting the save', () => {
+    localStorage.setItem('rtc.session', JSON.stringify({ city: 'X', x: 1, z: 2, heading: 0, vehicle: 'ufo' }))
+    const s = getSession()
+    expect(s).not.toBeNull()
+    expect(s!.vehicle).toBeUndefined()
   })
 })

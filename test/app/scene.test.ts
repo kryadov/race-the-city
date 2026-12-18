@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { hoverTilt, hoverBob } from '../../src/app/scene'
+import { hoverTilt, hoverBob, flightCamScale } from '../../src/app/scene'
 
 describe('hoverTilt', () => {
   it('is level at a standstill', () => {
@@ -44,5 +44,27 @@ describe('hoverBob', () => {
     expect(still).toBeGreaterThan(moving)
     expect(hoverBob(peakT, 4)).toBeCloseTo(0)
     expect(hoverBob(peakT, 8)).toBe(0) // clamped, never negative fade
+  })
+})
+
+describe('flightCamScale', () => {
+  it('is 1 on the ground (and never below)', () => {
+    expect(flightCamScale(0, 0)).toBe(1)
+    expect(flightCamScale(-5, 0)).toBe(1)
+  })
+
+  it('pulls back up to 1.8x with altitude above ground, then caps', () => {
+    expect(flightCamScale(200, 0)).toBeCloseTo(1.8)
+    expect(flightCamScale(180, 0)).toBeCloseTo(1.8)
+    expect(flightCamScale(1000, 0)).toBeCloseTo(1.8)
+  })
+
+  it('grows monotonically with height above ground and caps', () => {
+    const heights = [0, 30, 60, 120, 180]
+    for (let i = 1; i < heights.length; i++) {
+      expect(flightCamScale(heights[i], 0)).toBeGreaterThan(flightCamScale(heights[i - 1], 0))
+    }
+    // Height above ground is what matters, not absolute altitude.
+    expect(flightCamScale(60, 10)).toBe(flightCamScale(50, 0))
   })
 })

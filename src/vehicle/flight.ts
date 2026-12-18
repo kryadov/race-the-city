@@ -46,6 +46,37 @@ const PLANE_BANK_SPEED_REF = 40
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v)
 
+/** World pose an aircraft spawns at: position, altitude and heading (radians). */
+export interface FlightSpawn {
+  x: number
+  z: number
+  y: number
+  heading: number
+}
+
+/** Clearance above the surface for a hovering helicopter spawn, in metres. */
+const HELI_SPAWN_CLEARANCE = 10
+/** Clearance above the surface for a plane spawn in clear air, in metres. */
+const PLANE_SPAWN_CLEARANCE = 60
+
+/**
+ * Spawn pose for an aircraft at (x, z, heading), guaranteed clear of both the
+ * terrain and any roof under the spot: the helicopter hovers 10 m up, the plane
+ * starts in clear air 60 m up. `roofY` is null when nothing stands on the spot.
+ */
+export function flightSpawn(
+  kind: FlightKind,
+  x: number,
+  z: number,
+  heading: number,
+  terrainY: number,
+  roofY: number | null,
+): FlightSpawn {
+  const base = Math.max(terrainY, roofY ?? -Infinity)
+  const y = base + (kind === 'helicopter' ? HELI_SPAWN_CLEARANCE : PLANE_SPAWN_CLEARANCE)
+  return { x, z, y, heading }
+}
+
 /**
  * Slide the velocity along any wall the horizontal position was pushed out of,
  * mirroring the car's collision response: remove only the into-wall component.

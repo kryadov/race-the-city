@@ -7,6 +7,21 @@ export interface MistWall {
   dispose(): void
 }
 
+/**
+ * Vertical extents of the mist wall's two layers. The defaults (topY 90) are the
+ * original ground-level wall; a flight ceiling above 90 raises the veil to `topY`
+ * and carries the amber marker band 60 m into the flight layer (capped at the
+ * veil top).
+ */
+export function mistDims(topY: number): { veilBottom: number; veilTop: number; bandBottom: number; bandTop: number } {
+  return {
+    veilBottom: -30,
+    veilTop: topY,
+    bandBottom: -12,
+    bandTop: topY > 90 ? Math.min(topY, 46 + 60) : 46,
+  }
+}
+
 /** A 1×N alpha ramp texture (white RGB; the tint comes from the material colour). */
 function rampTexture(alphaAt: (t: number) => number): THREE.DataTexture {
   const rows = 64
@@ -45,13 +60,14 @@ function squareTube(halfExtent: number, height: number): THREE.CylinderGeometry 
  *    so the limit reads as a deliberate edge and not a bug. Fog-coloured haze alone
  *    blends into the sky and left players unsure whether they'd hit the boundary.
  */
-export function createMistWall(halfExtent: number): MistWall {
+export function createMistWall(halfExtent: number, topY = 90): MistWall {
   const group = new THREE.Group()
+  const dims = mistDims(topY)
 
   // Veil: dense from the ground up (a solid lower band, not a gradient that peaks
-  // underground), then fading out overhead.
-  const veilH = 120
-  const veilFloor = -30
+  // underground), then fading out overhead. Extended to the flight ceiling.
+  const veilFloor = dims.veilBottom
+  const veilH = dims.veilTop - dims.veilBottom
   const veilGeo = squareTube(halfExtent, veilH)
   const veilTex = rampTexture((t) => {
     const solid = 0.42 // opaque through the lower ~42% (ground + eye-line), then fade
@@ -72,12 +88,15 @@ export function createMistWall(halfExtent: number): MistWall {
   // up through eye level, or it doesn't read — the first cut ramped its alpha to a
   // peak ~35m UNDERGROUND and left only ~20% at the height you actually look, so
   // the limit stayed invisible. Solid amber through the lower band, fading into the
-  // veil above.
-  const bandH = 58
-  const bandFloor = -12
+  // Solid amber through the lower band, fading into the veil above. When
+  // extended for flight its solid-to-fade split still sits at the original
+  // 58 m band's absolute height, so the ground-level look is preserved.
+  const bandFloor = dims.bandBottom
+  const bandH = dims.bandTop - dims.bandBottom
   const bandGeo = squareTube(halfExtent, bandH)
   const bandTex = rampTexture((t) => {
-    const solid = 0.62 // fully opaque through the lower ~62%: below-ground, ground, eye level
+    const oldSolid = 58 * 0.62 // opaque height of the original band (58 m tall)
+    const solid = bandH === 58 ? 0.62 : Math.min(1, oldSolid / bandH)
     return t <= solid ? 1 : Math.pow(1 - (t - solid) / (1 - solid), 1.3)
   })
   const bandMat = new THREE.MeshBasicMaterial({
