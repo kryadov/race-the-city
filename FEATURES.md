@@ -15,7 +15,7 @@ On load you get a **start menu** — RACE THE CITY — over a real city driving 
 That opening city is a **built-in demo (central Paris — the Île de la Cité, the Seine and its
 bridges)** baked into the app, so the very first screen appears **instantly and offline** — it never
 waits on a map server, and a flaky network can't leave you staring at a blank start. Pick a **city**
-(search or 🎲 random — the backdrop reloads to it), a **car** (a quick strip, or "More…" for all 19),
+(search or 🎲 random — the backdrop reloads to it), a **car** (a quick strip, or "More…" for all 26 — incl. the ✈ plane and 🚁 helicopter),
 and a **mode** (Free roam / Time trial / Race), then **▶ Play** to take the wheel of the car you were
 watching. If you've played before, **Continue** resumes your saved session. A `?city=` share link
 pre-fills the city. If loading a real city ever fails outright, the game drops you into the demo
@@ -33,13 +33,21 @@ keyboard layout (Cyrillic, AZERTY, …), not just QWERTY.
 - **H** — horn (hold) — sounds different per vehicle (a lorry blasts, a bike squeaks); nearby
   traffic and pedestrians step aside when you honk
 
+**Fly (keyboard)** — pick the **Plane** or **Helicopter** under **Air**:
+- **W / ↑** — throttle forward · **S / ↓** — throttle back / brake
+- **A / ←** — yaw left · **D / →** — yaw right (the plane banks into turns)
+- **Space** — climb (helicopter) / pitch nose-up (plane) — on the ground it still works as the
+  handbrake
+- **Shift / C** — descend (helicopter) / pitch nose-down (plane)
+
 **View & UI**
 - **V** — toggle the neon / wireframe look
 - **+ / =** — zoom in · **- / _** — zoom out (or the camera slider in the menu)
 - **Esc** — pause (or the ⏸ button); **⚙** — settings; **ℹ️ About** (with a ❤️ Support link);
   **?** — controls help overlay
 
-**Touch** — on-screen steering + pedals appear on touch devices.
+**Touch** — on-screen steering + pedals appear on touch devices; with an aircraft selected a pair
+of ▲/▼ lift buttons joins them for climb/descend.
 
 The camera is a chase cam that pulls in near buildings and inside tunnels, pitches on hills and
 banks in corners.
@@ -53,22 +61,29 @@ banks in corners.
   gets a turn.
 - **Shareable link** — the city rides in the URL (`?city=…`), so a link drops someone into the
   same place.
-- **Session saved** — your city, car and pose are remembered; a reset-location button puts you
-  back on the start line without a reload.
+- **Session saved** — your city, vehicle, pose and (when flying) altitude are remembered, so
+  reloading mid-flight resumes in the air; older saves without a vehicle fall back to the car. A
+  reset-location button puts you back on the start line without a reload.
 - Loading shows a **progress bar**, retries a flaky fetch up to 3 times, and caches the map so a
   revisit is instant.
 - **The world has an edge** — a marked boundary rings the map; drive to it and the car eases to
   a stop against a wall of mist rather than sailing off into nothing.
+- **The air has an edge too** — approaching the square map edge while flying trips a soft warning
+  band ~90 m out: a gentle push inward and a HUD **"Map edge — turn back"** banner. Past the hard
+  edge the aircraft slides along the boundary (losing only the outward speed) instead of stopping
+  dead. Each city also has a **ceiling** above its tallest building, the mist wall rises to meet
+  it, and an **altitude readout** joins the HUD while you're in the air.
 
 ---
 
 ## Vehicles
 
-**19 vehicle types**, in a grouped, collapsible picker (by purpose): everyday cars, a leaning
+**26 vehicle types**, in a grouped, collapsible picker (by purpose): everyday cars, a leaning
 motorbike, off-roaders incl. a **jeep** (4×4 grip, high top speed), a truck and tanker, a
-tractor + tiller that **pulls a trailer with its driver on it**, and oddballs — crane, minivan,
+tractor + tiller that **pulls a trailer with its driver on it**, oddballs — crane, minivan,
 tracked ATV, a **hovercraft with spinning helicopter rotors** (main + tail) that noses down into its
-travel and bobs at a hover, EV, retro, roller, combine.
+travel and bobs at a hover, EV, retro, roller, combine — and an **Air** group with a ✈ **plane**
+and 🚁 **helicopter** (see below).
 
 Each vehicle has:
 - its own **engine sound** (diesel / petrol / race / small / electric / turbine), which **fades
@@ -86,9 +101,30 @@ enough** and the car **flips through the air** and rights itself to land back on
 gentle hop just stays level. You can **land on a roof and drive along it**, and clear a bungalow,
 fountain or statue mid-jump.
 
+### Flying — the plane and the helicopter
+
+Both can **take off from and land anywhere**: terrain, streets, a bridge deck or a rooftop.
+
+- **Plane** — needs forward speed to lift off (about 32 m/s), banks into turns, climbs / pitches
+  nose-up with **Space** and pitches nose-down with **Shift / C**. Slow below lift speed in the air
+  and it stalls and sinks; hit the ground too hard and it bounces instead of landing. In a fresh
+  city it starts in clear air ~60 m above the start pose; picked mid-session it spawns ~60 m above
+  the terrain and any roof under you.
+- **Helicopter** — hovers in place, yaws on the spot and settles straight down onto a roof or
+  street: **Space** climbs, **Shift / C** descends, **W/S** throttle forward / back. In a fresh
+  city it starts on the ground at the start pose ready to lift off; picked mid-session it hovers
+  ~10 m above the terrain and any roof.
+- **Switching back to a car** from the picker sets the car down on the surface below you (a roof
+  or bridge deck when you're over one, terrain otherwise). Aircraft ignore fuel, nitro and
+  pickups, and while you're choosing one the start-screen backdrop still drives a ground car.
+
 ---
 
 ## Gameplay modes
+
+> **Aircraft are Free-roam only.** With the Plane or Helicopter selected the other modes are
+> locked out of the picker, and demo/autopilot never drives an aircraft — the start-screen
+> backdrop keeps driving a ground car.
 
 - **Free roam** — just drive.
 - **Taxi** — pick a passenger up at the glowing green marker, deliver them to the amber marker

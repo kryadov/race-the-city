@@ -6,6 +6,31 @@ you play-test that version.
 > Keep this current: every release adds an entry here in the same change as the version bump
 > (see AGENTS.md). The recent entries carry a "what to look for" so a new feature is easy to find.
 
+## v0.150.0 — flight: plane and helicopter
+- **Two new aircraft, a ✈ plane and a 🚁 helicopter, in the picker's new Air group.** On the
+  ground the controls are the ones you know — **W/S** throttle forward and back, **A/D** steer
+  (the plane banks into turns) and **Space** handbrake; in the air **Space** climbs / pitches the
+  nose up and **Shift** or **C** descend / pitches the nose down. Touch devices get a pair of
+  ▲/▼ lift buttons above the pedals. The `?` controls card now lists the flight keys too.
+- **Take off and land anywhere** — grass, streets, bridge decks and rooftops. The helicopter
+  hovers, yaws on the spot and settles straight down onto a roof; the plane needs forward speed
+  to lift off, sinks if you slow below lift speed, and bounces if you hit the ground too hard.
+  A fresh city starts the helicopter on the ground at the start line ready to lift off, and the
+  plane in clear air ~60 m above it; picking an aircraft mid-drive spawns it with clearance over
+  the terrain and any roof, and switching back to a car sets the car down on the surface below.
+- **A real air corridor** — near the square map edge a soft warning band pushes you gently inward
+  and the HUD shows a "Map edge — turn back" banner; past the hard edge the aircraft slides
+  along the boundary instead of stopping dead. Each city gets a ceiling above its tallest
+  building, the mist wall rises to meet it, and an altitude readout joins the HUD while flying.
+- **Aircraft are free-roam only.** While one is selected the mode picker locks to Free; the
+  start-screen backdrop still drives a ground car, and demo/autopilot never takes the stick of
+  an aircraft. Sessions now remember the vehicle and its altitude, so reloading mid-flight
+  resumes in the air; older saves without a vehicle fall back to the car. Aircraft ignore fuel,
+  nitro and pickups.
+- 👀 Pick the plane or helicopter under Air, lift off from the start pose, fly over a tall
+  tower, land on a roof, then fly into the map edge and slide along it — and reload mid-air to
+  check it comes back where you left it.
+
 ## v0.149.0 — the dice reach further: 21 new cities
 - **The 🎲 random-city list grows from 85 to 106**, every region wider. Europe gains Valencia,
   Naples, Hamburg, Stockholm and Berlin; Russia gains Nizhny Novgorod and Samara; Asia gains
