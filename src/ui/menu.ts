@@ -7,6 +7,7 @@ import { TIME_MODES, type TimeMode } from '../app/daynight'
 import { QUALITIES, type Quality } from '../app/scene'
 import { DENSITIES, type Density } from '../app/density'
 import { UNITS, type Units } from './hud'
+import { isFlying } from '../app/flightMode'
 
 /**
  * The one game mode, single-select. Merges the splash's `StartMode` and the old
@@ -108,6 +109,8 @@ export interface MenuHandle {
   /** A session is live: PLAY→Resume, and Continue (resume-saved) is redundant. */
   setSessionLive(on: boolean): void
   setVehicle(type: VehicleType): void
+  /** Lock the non-free mode buttons while an aircraft is selected. */
+  setVehicleFlying(flying: boolean): void
   setCity(query: string): void
   setMode(mode: Mode): void
   setViewMode(mode: ViewMode): void
@@ -154,6 +157,7 @@ const IDLE = '#26303f'
 export function createMenu(root: HTMLElement, cb: MenuCallbacks, initial: MenuInit): MenuHandle {
   let mode: Mode = 'free'
   let vehicle = initial.vehicle
+  let flying = isFlying(initial.vehicle) // aircraft are free-roam only: locks the other modes
   let live = false // a driving session is in progress (set via setSessionLive)
   const hasSession = initial.hasSession
 
@@ -257,6 +261,7 @@ export function createMenu(root: HTMLElement, cb: MenuCallbacks, initial: MenuIn
   const carBtns = new Map<VehicleType, HTMLButtonElement>()
   const pickVehicle = (v: VehicleType): void => {
     vehicle = v
+    applyFlying(isFlying(v))
     for (const [type, b] of carBtns) b.style.background = type === v ? ACTIVE : IDLE
     cb.onVehicle(v)
   }
@@ -280,6 +285,7 @@ export function createMenu(root: HTMLElement, cb: MenuCallbacks, initial: MenuIn
   modeRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;'
   const modeBtns = new Map<Mode, HTMLButtonElement>()
   const pickMode = (m: Mode, fire = true): void => {
+    if (flying && m !== 'free') return // ground-only modes are locked for aircraft
     mode = m
     for (const [k, b] of modeBtns) b.style.background = k === m ? ACTIVE : IDLE
     if (fire) cb.onMode(m)
@@ -291,6 +297,18 @@ export function createMenu(root: HTMLElement, cb: MenuCallbacks, initial: MenuIn
     b.addEventListener('click', () => pickMode(m))
     modeBtns.set(m, b)
     modeRow.appendChild(b)
+  }
+  /** Grey out and disable every mode but Free while an aircraft is selected. */
+  function applyFlying(on: boolean): void {
+    flying = on
+    if (on) pickMode('free', false)
+    for (const [m, b] of modeBtns) {
+      const locked = on && m !== 'free'
+      b.disabled = locked
+      b.dataset.locked = locked ? '1' : '0'
+      b.style.opacity = locked ? '0.45' : '1'
+      b.style.cursor = locked ? 'not-allowed' : 'pointer'
+    }
   }
 
   // --- play + continue + options ---
@@ -822,6 +840,7 @@ export function createMenu(root: HTMLElement, cb: MenuCallbacks, initial: MenuIn
   // game already has this car and mode, and the callbacks run before the first
   // city has loaded.
   pickMode('free', false)
+  applyFlying(isFlying(vehicle))
   onLangChange(paint)
 
   // ======================================================================== //
@@ -875,7 +894,11 @@ export function createMenu(root: HTMLElement, cb: MenuCallbacks, initial: MenuIn
     },
     setVehicle(type) {
       vehicle = type
+      applyFlying(isFlying(type))
       for (const [k, b] of carBtns) b.style.background = k === type ? ACTIVE : IDLE
+    },
+    setVehicleFlying(on) {
+      applyFlying(on)
     },
     setCity(query) {
       cityInput.value = query

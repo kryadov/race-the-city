@@ -144,13 +144,16 @@ import { buildInfill } from '../world/infill'
 import { buildPoiMarkers } from '../world/poiMarkers'
 import { buildSea } from '../world/sea'
 import { rectBounds, confineToBounds } from '../world/bounds'
-import { createMistWall } from '../world/mistWall'
+import { airspaceFor, type Airspace } from '../world/airBounds'
+import { createMistWall, type MistWall } from '../world/mistWall'
 import { SpatialGrid } from '../physics/grid'
 import { roofUnder } from '../physics/collide'
 import { hittable, pointInPolygon, resolveAgainstCircles, bounce, type Circle } from '../physics/collide'
-import { createCar, stepCar, type CarState } from '../vehicle/car'
+import { createCar, stepCar, type CarState, type CarInput } from '../vehicle/car'
+import { stepFlight, flightSpawn } from '../vehicle/flight'
 import { Keyboard, hotkeyFor } from '../vehicle/input'
-import { VEHICLES, LEANS, HOVERS, HOVER_H, thirstOf, type VehicleType } from '../vehicle/vehicles'
+import { VEHICLES, LEANS, HOVERS, HOVER_H, FLIES, thirstOf, type VehicleType } from '../vehicle/vehicles'
+import { isFlying, vehicleAfterPick, sessionPose } from './flightMode'
 import { BEACON_RED, BEACON_BLUE } from '../vehicle/models/parts'
 import {
   buildVehicleMesh,
@@ -200,11 +203,11 @@ hud.setVisible(getHud())
 const keyboard = new Keyboard()
 const touch = createTouchControls(ui)
 const theme = new ThemeController(stage)
-// The mist wall rings the world's edge — one object, built once and standing
-// through every city (it depends on the fixed edge, not on the city geometry).
-// Its colour tracks the fog each frame (see the loop), so it stays right through
-// day, night and neon without a ThemeController hook.
-const mist = createMistWall(EDGE_HARD + 4)
+// The mist wall rings the world's edge. Its height depends on the city's flight
+// ceiling, so it is rebuilt per city (syncMistWall); this default stands until
+// the first city lands. Its colour tracks the fog each frame (see the loop), so
+// it stays right through day, night and neon without a ThemeController hook.
+let mist: MistWall = createMistWall(EDGE_HARD + 4)
 stage.scene.add(mist.object)
 const driftFx = createDriftFx(stage.scene)
 driftFx.setEnabled(getDriftFx())
@@ -432,6 +435,10 @@ let grid = new SpatialGrid([], 25)
 // can name what is holding the car (see describeSolids). References only.
 let solidSources: SolidSource[] = []
 let provider: ElevationProvider = new FlatProvider()
+// Per-city airspace: rebuilt in loadCity once the terrain and roofs are known.
+let maxTerrain = 0
+let tallestRoof = 0
+let airspace: Airspace = airspaceFor(EDGE_HARD, 0, 0)
 // After grid and provider, never above them: this reads both, and a `let`
 // declared further down is still in its temporal dead zone at module scope. The
 // boot check caught exactly this — the same trap that took the app down in
@@ -457,6 +464,7 @@ let playAfterLoad: Mode | null = null
 let mode: Mode = 'free'
 let errorDismiss: ReturnType<typeof setTimeout> | undefined // clears a load-failed notice after a few seconds
 let currentCity = '' // the loaded city query, for session save/restore
+let cityStart = { x: 0, z: 0, heading: 0 } // this city's road start pose, for aircraft Play spawns
 let lastRoads: import('../geo/types').Road[] = [] // kept so the demo can re-home on demand
 let lastLandmarks: import('../geo/types').Vec2[] = [] // on-map tourism/historic points, for the excursion tour
 let lastParkedCars: ReturnType<typeof collectParkedCars> = [] // parked-car set, so a density change re-feeds traffic
@@ -468,6 +476,47 @@ let lastLat = 0 // the loaded city's latitude, so a density rebuild dresses the 
 // Each water body's surface height, cached per city (waterLevel samples the whole map — too dear per frame).
 let waterLevels: { ring: import('../geo/types').Vec2[]; level: number }[] = []
 let lastBusStops: Vec2[] = [] // kept so a density rebuild can re-place the buses' stops
+
+/** Rebuild the edge mist wall to cover the city's flight ceiling. */
+function syncMistWall(ceilingY: number): void {
+  stage.scene.remove(mist.object)
+  mist.dispose()
+  mist = createMistWall(EDGE_HARD + 4, ceilingY)
+  mist.setColor((stage.scene.fog as THREE.Fog).color)
+  stage.scene.add(mist.object)
+}
+
+/** Highest terrain sample across the map — feeds the per-city flight ceiling. */
+function maxTerrainHeight(p: ElevationProvider): number {
+  let max = -Infinity
+  const N = 48
+  for (let i = 0; i <= N; i++) {
+    const x = -RADIUS + (2 * RADIUS * i) / N
+    for (let j = 0; j <= N; j++) {
+      const z = -RADIUS + (2 * RADIUS * j) / N
+      const h = p.heightAt(x, z)
+      if (h > max) max = h
+    }
+  }
+  return Number.isFinite(max) ? max : 0
+}
+
+/** Highest roof or bridge deck over (x, z), or null when the spot is open sky. */
+function roofAt(x: number, z: number): number | null {
+  const r = roofUnder(x, z, grid)
+  const d = decks.heightAt(x, z)
+  const top = Math.max(r ?? -Infinity, d ?? -Infinity)
+  return Number.isFinite(top) ? top : null
+}
+
+/** Clear-air spawn pose for an aircraft at (x, z, heading), below the ceiling. */
+function spawnAircraftAt(type: VehicleType, x: number, z: number, heading: number) {
+  const kind = FLIES[type]!
+  const terrain = provider.heightAt(x, z)
+  const roof = roofAt(x, z)
+  const sp = flightSpawn(kind, x, z, heading, terrain, roof)
+  return { ...sp, y: Math.min(airspace.ceilingY, sp.y) }
+}
 
 async function loadCity(query: string): Promise<void> {
   if (loading_) {
@@ -709,6 +758,13 @@ async function loadCity(query: string): Promise<void> {
     boostTimer = 0
     boost = 0 // don't carry a live boost into the new city
 
+    // Per-city airspace ceiling: above the highest terrain and tallest roof.
+    maxTerrain = maxTerrainHeight(provider)
+    tallestRoof = 0
+    for (const top of archways.tops) if (top > tallestRoof) tallestRoof = top
+    airspace = airspaceFor(EDGE_HARD, maxTerrain, tallestRoof)
+    syncMistWall(airspace.ceilingY)
+
     // Fountains and statues are as solid as walls; the grid takes polygons. It
     // takes their heights too, so a car with a jump in it can clear a bungalow
     // instead of being stopped in mid-air by ground it is nowhere near.
@@ -759,20 +815,60 @@ async function loadCity(query: string): Promise<void> {
       world.water,
       world.waterHoles,
     )
+    cityStart = { x: start?.x ?? 0, z: start?.z ?? 0, heading: start?.heading ?? 0 }
+    // restore the saved vehicle (legacy saves have no vehicle → car) before the
+    // pose is settled, so the mesh and spawn rule match what is being restored.
+    const sess = getSession()
+    const sessMatch = sess && sess.city === query ? sess : null
+    if (sessMatch) vehicle = sessMatch.vehicle ?? 'car'
+    const flyingVehicle = isFlying(vehicle)
+    // The attract backdrop always drives a ground car, even when the saved /
+    // picked vehicle is an aircraft: show the car on stage and keep its pose on
+    // the ground; enterPlay re-shows the aircraft and spawns it in the air.
+    const backing = attract && flyingVehicle
+    const shownVehicle = backing ? 'car' : vehicle
+    showVehicle(shownVehicle)
+    audio.setVehicle(shownVehicle)
+    menu.setVehicle(vehicle)
+    menu.setVehicleFlying(isFlying(vehicle))
+    if (!flyingVehicle) menu.setMode(mode)
     car = createCar(start?.x ?? 0, start?.z ?? 0)
     car.heading = start?.heading ?? 0
-    car.y = provider.heightAt(car.x, car.z) + (HOVERS[vehicle] ? HOVER_H : 0)
-    // resume the saved pose if we're re-loading the same city
-    const sess = getSession()
     odometer = 0
-    if (sess && sess.city === query) {
-      car.x = sess.x
-      car.z = sess.z
-      car.heading = sess.heading
-      car.y = provider.heightAt(sess.x, sess.z) + (HOVERS[vehicle] ? HOVER_H : 0)
-      odometer = sess.dist ?? 0
+    if (sessMatch) {
+      car.x = sessMatch.x
+      car.z = sessMatch.z
+      car.heading = sessMatch.heading
+      odometer = sessMatch.dist ?? 0
     }
     confineToBounds(car, bounds, 1 / 60) // a pose saved on a wider map lands inside the edge
+    const spawnTerrain = provider.heightAt(car.x, car.z)
+    const spawnRoof = roofAt(car.x, car.z)
+    const spawnSurface = Math.max(spawnTerrain, spawnRoof ?? -Infinity)
+    if (flyingVehicle && !backing) {
+      const kind = FLIES[vehicle]!
+      if (sessMatch) {
+        // resume the saved altitude, clamped to the surface and the ceiling
+        const fallback = flightSpawn(kind, car.x, car.z, car.heading, spawnTerrain, spawnRoof).y
+        car.y = Math.min(airspace.ceilingY, Math.max(spawnSurface, sessMatch.y ?? fallback))
+        car.vy = sessMatch.vy ?? 0
+      } else if (kind === 'plane') {
+        car.y = Math.min(
+          airspace.ceilingY,
+          flightSpawn('plane', car.x, car.z, car.heading, spawnTerrain, spawnRoof).y,
+        )
+        car.vy = 0
+      } else {
+        // a fresh helicopter starts on the ground at the start pose
+        car.y = spawnSurface
+        car.vy = 0
+      }
+      car.bank = undefined
+      car.tumble = 0
+    } else {
+      car.y = provider.heightAt(car.x, car.z) + (HOVERS[shownVehicle] ? HOVER_H : 0)
+      car.vy = 0
+    }
     // scatter nitro pickups on road vertices around the car — must run after the
     // pose above is settled, so a resumed session gets bottles where it left off
     // On-map road vertices only: some OSM roads run past the ±RADIUS ground, and
@@ -843,13 +939,20 @@ async function loadCity(query: string): Promise<void> {
       .filter((p) => Math.abs(p.x) <= REACH_BOUND && Math.abs(p.z) <= REACH_BOUND)
     excursion.reset(lastLandmarks, provider, car)
     chase.reset(world.roads, grid, provider, car) // cops spawn far off, on the road graph
+    // Aircraft never run ground-only modes.
+    if (flyingVehicle) {
+      applyMode('free')
+      menu.setMode('free')
+    }
     currentCity = query
     driftFx.reset()
+    dip = createDip()
 
     loading.show(t('loading.build'), 1)
     // warm-up: place the camera, precompile all shaders and upload geometry to the
     // GPU while the loader is still up, so the first gameplay frames don't stutter.
-    syncCamera(stage, car, 0.016, provider, 0, !!HOVERS[vehicle])
+    const warmFlight = flyingVehicle && !backing
+    syncCamera(stage, car, 0.016, provider, 0, warmFlight || !!HOVERS[shownVehicle], 0, 0, 0, warmFlight)
     stage.renderer.compile(stage.scene, stage.camera)
     stage.renderer.render(stage.scene, stage.camera)
     loading.hide()
@@ -872,61 +975,76 @@ async function loadCity(query: string): Promise<void> {
         // drawing. The engine is silenced outright, since a zero step would
         // otherwise leave its idle timer — and its drone — exactly where it was.
         const dt = pause.paused() ? 0 : wallDt
-        const spec = VEHICLES[vehicle]
+        // The attract backdrop always drives a ground car, even when an aircraft
+        // is recorded as the menu pick for the next Play.
+        const activeVehicle: VehicleType = attract && isFlying(vehicle) ? 'car' : vehicle
+        const flying = isFlying(activeVehicle)
+        if (flying && replay.playing()) replay.stopPlay() // replay is a ground-car clip
+        const spec = VEHICLES[activeVehicle]
         const frozen = pause.paused() || attract || replay.playing() // no player driving here
-        const kb = frozen ? { throttle: 0, steer: 0, brake: false } : keyboard.read()
-        const tc = frozen ? { throttle: 0, steer: 0, brake: false } : touch.read()
-        let input = {
+        const kb = frozen ? { throttle: 0, steer: 0, brake: false, lift: 0 } : keyboard.read()
+        const tc = frozen ? { throttle: 0, steer: 0, brake: false, lift: 0 } : touch.read()
+        const lift = Math.max(-1, Math.min(1, (kb.lift ?? 0) + (tc.lift ?? 0)))
+        let input: CarInput = {
           throttle: Math.max(-1, Math.min(1, kb.throttle + tc.throttle)),
           steer: Math.max(-1, Math.min(1, kb.steer + tc.steer)),
           brake: kb.brake || tc.brake,
+          lift,
         }
         const handsOn = input.throttle !== 0 || input.steer !== 0 || input.brake
-        // nitro: collecting a bottle boosts the top speed for a short window. The
-        // bottle's colour-coded type sets how hard (mult/accel) and how long (time).
-        const boosted = nitro.update(car.x, car.z, dt)
-        if (boosted) {
-          boostTimer = boosted.time
-          boostMult = boosted.mult
-          boostAccel = boosted.accel
+        let activeSpec = spec
+        if (flying) {
+          // Aircraft ignore nitro, fuel, cans and every pick-up.
+          boostTimer = 0
+          boost = 0
+          flame.update(false, dt)
+        } else {
+          // nitro: collecting a bottle boosts the top speed for a short window. The
+          // bottle's colour-coded type sets how hard (mult/accel) and how long (time).
+          const boosted = nitro.update(car.x, car.z, dt)
+          if (boosted) {
+            boostTimer = boosted.time
+            boostMult = boosted.mult
+            boostAccel = boosted.accel
+          }
+          // Arcade "find a car": drive into a pickable car to become that type.
+          const picked = carPickups.update(car.x, car.z, dt)
+          if (picked) {
+            vehicle = picked
+            audio.setVehicle(picked)
+            showVehicle(picked)
+            car.vx = 0 // reset momentum for the new handling, like the vehicle picker
+            car.vz = 0
+          }
+          // petrol: a can fills a third of the tank, the throttle empties it
+          if (cans.update(car.x, car.z, dt)) {
+            fuel = Math.min(1, fuel + CAN_WORTH)
+            audio.chime(false)
+          }
+          if (fuelUse) fuel = burn(fuel, input.throttle, dt, thirstOf(activeVehicle) * fuelRate) // heavy haulers drink harder; menu scales it
+          else fuel = 1 // fuel use off: keep the tank full so the car never runs dry
+          if (boostTimer > 0) boostTimer -= dt
+          const boostTarget = boostTimer > 0 ? 1 : 0
+          const spool = boostTarget > boost ? BOOST_SPOOL_UP : BOOST_SPOOL_DOWN
+          boost += (boostTarget - boost) * (1 - Math.exp(-spool * dt))
+          if (boost < 0.002) boost = 0
+          // A dry tank takes the legs off the car; a boost puts them back and
+          // then some, which is what a bottle of nitrous is for.
+          const dry = speedFactor(fuel)
+          activeSpec =
+            boost > 0
+              ? {
+                  ...spec,
+                  maxSpeed: spec.maxSpeed * (1 + (boostMult - 1) * boost) * dry,
+                  accel: spec.accel * (1 + boostAccel * boost) * dry,
+                }
+              : dry < 1
+                ? { ...spec, maxSpeed: spec.maxSpeed * dry, accel: spec.accel * dry }
+                : spec
+          flame.update(boost > 0.05, dt)
         }
-        // Arcade "find a car": drive into a pickable car to become that type.
-        const picked = carPickups.update(car.x, car.z, dt)
-        if (picked) {
-          vehicle = picked
-          audio.setVehicle(picked)
-          showVehicle(picked)
-          car.vx = 0 // reset momentum for the new handling, like the vehicle picker
-          car.vz = 0
-        }
-        // petrol: a can fills a third of the tank, the throttle empties it
-        if (cans.update(car.x, car.z, dt)) {
-          fuel = Math.min(1, fuel + CAN_WORTH)
-          audio.chime(false)
-        }
-        if (fuelUse) fuel = burn(fuel, input.throttle, dt, thirstOf(vehicle) * fuelRate) // heavy haulers drink harder; menu scales it
-        else fuel = 1 // fuel use off: keep the tank full so the car never runs dry
         hud.setFuel(fuel)
-        if (boostTimer > 0) boostTimer -= dt
-        const boostTarget = boostTimer > 0 ? 1 : 0
-        const spool = boostTarget > boost ? BOOST_SPOOL_UP : BOOST_SPOOL_DOWN
-        boost += (boostTarget - boost) * (1 - Math.exp(-spool * dt))
-        if (boost < 0.002) boost = 0
-        // A dry tank takes the legs off the car; a boost puts them back and
-        // then some, which is what a bottle of nitrous is for.
-        const dry = speedFactor(fuel)
-        const activeSpec =
-          boost > 0
-            ? {
-                ...spec,
-                maxSpeed: spec.maxSpeed * (1 + (boostMult - 1) * boost) * dry,
-                accel: spec.accel * (1 + boostAccel * boost) * dry,
-              }
-            : dry < 1
-              ? { ...spec, maxSpeed: spec.maxSpeed * dry, accel: spec.accel * dry }
-              : spec
-        flame.update(boost > 0.05, dt)
-        if (trial.enabled()) {
+        if (trial.enabled() && !flying) {
           const st = trial.update(dt, car.x, car.z)
           trialHud.set(st)
           trialHud.setRace(rivals.enabled() ? rivals.update(dt, car, st.taken, trial.course()) : null)
@@ -938,7 +1056,7 @@ async function loadCity(query: string): Promise<void> {
           } else if (st.taken !== lastGate) audio.chime(false)
           lastGate = st.taken
         }
-        if (taxi.enabled()) {
+        if (taxi.enabled() && !flying) {
           const ts = taxi.update(dt, car.x, car.z)
           taxiHud.set(ts)
           if (ts.justDelivered) {
@@ -950,8 +1068,8 @@ async function loadCity(query: string): Promise<void> {
         }
         // The load rides on the car once a fare is aboard (the drop-off leg), typed
         // to the vehicle — a passenger in a car, gravel/fuel/milk on a hauler.
-        cargoRider.update(car, vehicle, taxi.enabled() && taxi.state().phase === 'toDropoff')
-        if (excursion.enabled()) {
+        cargoRider.update(car, activeVehicle, !flying && taxi.enabled() && taxi.state().phase === 'toDropoff')
+        if (excursion.enabled() && !flying) {
           const es = excursion.update(dt, car.x, car.z)
           excursionHud.set(es)
           if (es.justVisited) {
@@ -961,7 +1079,7 @@ async function loadCity(query: string): Promise<void> {
             audio.thud() // ran out of time for that sight
           }
         }
-        if (chase.enabled()) {
+        if (chase.enabled() && !flying) {
           const cs = chase.update(dt, car)
           chaseHud.set(cs)
           if (cs.justEscaped) {
@@ -996,7 +1114,7 @@ async function loadCity(query: string): Promise<void> {
         // touch of the controls hands the wheel straight back. It reads the
         // BOOSTED spec, or it would cruise past a nitro bottle without using it,
         // and the hazards, or it would drive into a train.
-        if ((autopilot.enabled() || attract) && !pause.paused()) {
+        if (!flying && (autopilot.enabled() || attract) && !pause.paused()) {
           if (handsOn) {
             // You've taken the wheel: the demo's route is from wherever it left
             // off, and steering back to it means aiming through whatever is now
@@ -1023,7 +1141,38 @@ async function loadCity(query: string): Promise<void> {
             return roof !== null && prevY >= roof - ROOF_SNAP ? Math.max(below, roof) : below
           },
         }
-        if (replay.playing()) {
+        if (flying) {
+          // Aircraft use the pure flight step; Space is climb, not brake, so the
+          // ground brake is suppressed. `surface` still makes decks and roofs
+          // landable, the same ground the car uses.
+          car = stepFlight(
+            car,
+            { throttle: input.throttle, steer: input.steer, brake: false, lift },
+            dt,
+            grid,
+            surface,
+            activeSpec,
+            FLIES[activeVehicle]!,
+            airspace,
+          )
+          // Traffic and people are solid to low aircraft too, same bounce as a car.
+          const movers: Circle[] = hazards
+          if (movers.length) {
+            const freed = resolveAgainstCircles(car.x, car.z, spec.radius, movers)
+            if (freed.hit) {
+              car.x = freed.x
+              car.z = freed.z
+              const closing = Math.max(0, -(car.vx * freed.nx + car.vz * freed.nz))
+              const shove = Math.min(3, 0.5 + closing * 0.12)
+              traffic?.shove(car.x, car.z, -freed.nx, -freed.nz, shove)
+              people?.shove(car.x, car.z, -freed.nx, -freed.nz, shove)
+              const b = bounce(car.vx, car.vz, freed.nx, freed.nz, HIT_BOUNCE)
+              car.vx = b.vx * HIT_BLEED
+              car.vz = b.vz * HIT_BLEED
+              if (Math.hypot(car.vx, car.vz) > 6) audio.thud()
+            }
+          }
+        } else if (replay.playing()) {
           // Retrace a recorded drive: set the pose straight from the clip and skip
           // the physics — playback is about where the car WENT, not re-simulating it.
           const p = replay.step(dt)
@@ -1066,12 +1215,19 @@ async function loadCity(query: string): Promise<void> {
         const onDeck = decks.heightAt(car.x, car.z) !== null && Math.abs(car.y - prevY) < 2.5
         const fwd = car.vx * Math.cos(car.heading) + car.vz * Math.sin(car.heading)
         const lat = -car.vx * Math.sin(car.heading) + car.vz * Math.cos(car.heading)
-        hud.setSpeed(Math.abs(fwd) * 3.6)
+        // Aircraft show horizontal airspeed and an altitude readout above terrain;
+        // the airspace warning lights up in the soft band near the map edge.
+        const airSpeed = Math.hypot(car.vx, car.vz)
+        const speedNow = flying ? airSpeed : Math.abs(fwd)
+        hud.setSpeed(speedNow * 3.6)
+        const cheb = Math.max(Math.abs(car.x), Math.abs(car.z))
+        hud.setAltitude(flying ? car.y - provider.heightAt(car.x, car.z) : null)
+        hud.setAirWarning(flying && !pause.paused() && cheb > airspace.softHalf)
         // Engine revs for the tacho: a smooth, per-vehicle model (src/app/revs.ts)
         // eases toward a speed-and-throttle target so the needle glides instead of
         // ticking through gears. Fed the BASE spec, so revs read against the
         // vehicle's own top speed and a nitro overshoot simply pins the redline.
-        revs.update(dt, Math.abs(fwd) * 3.6, input.throttle, spec)
+        revs.update(dt, speedNow * 3.6, input.throttle, spec)
         hud.setRpm(revs.rpm())
         odometer += Math.hypot(car.vx, car.vz) * dt // ground distance travelled
         hud.setDistance(odometer)
@@ -1088,16 +1244,16 @@ async function loadCity(query: string): Promise<void> {
             : null,
         )
         // Parked and hands off? The engine fades out after a few seconds.
-        const driving = Math.abs(fwd) > 0.4 || input.throttle !== 0
+        const driving = speedNow > 0.4 || input.throttle !== 0 || (flying && (Math.abs(car.vy) > 0.4 || lift !== 0))
         if (pause.paused()) audio.silenceEngine()
-        else audio.updateEngine(Math.min(1, Math.abs(fwd) / spec.maxSpeed), dt, driving)
-        audio.updateSkid(pause.paused() ? 0 : Math.min(1, Math.abs(lat) / 8))
-        if (Math.abs(fwd) - Math.abs(prevForward) < -6) audio.thud() // sudden drop ≈ impact
+        else audio.updateEngine(Math.min(1, speedNow / spec.maxSpeed), dt, driving)
+        audio.updateSkid(pause.paused() || flying ? 0 : Math.min(1, Math.abs(lat) / 8))
+        if (speedNow - prevForward < -6) audio.thud() // sudden drop ≈ impact
         // brake lights: handbrake, or throttling backwards while still rolling forward
-        const braking = input.brake || (input.throttle < 0 && fwd > 1)
+        const braking = !flying && (input.brake || (input.throttle < 0 && fwd > 1))
         REAR_LIGHT_MAT.emissiveIntensity = braking ? REAR_LIGHT_BRAKE : REAR_LIGHT_IDLE
         // turn signals: blink once a steer has been held the same way for >1s
-        const sdir = input.steer > 0.3 ? 1 : input.steer < -0.3 ? -1 : 0
+        const sdir = flying ? 0 : input.steer > 0.3 ? 1 : input.steer < -0.3 ? -1 : 0
         if (sdir !== 0 && sdir === steerDir) steerHold += dt
         else {
           steerDir = sdir
@@ -1115,8 +1271,8 @@ async function loadCity(query: string): Promise<void> {
         const beaconOn = Math.floor(blinkClock * 6) % 2 === 0
         BEACON_RED.emissiveIntensity = beaconOn ? 3 : 0.15
         BEACON_BLUE.emissiveIntensity = beaconOn ? 0.15 : 3
-        prevForward = fwd
-        driftFx.update(car, dt, provider)
+        prevForward = speedNow
+        if (!flying) driftFx.update(car, dt, provider)
         if (timeMode === 'cycle') timeOfDay = (timeOfDay + dt / CYCLE_SECONDS) % 1
         else {
           // A day/night lock still breathes: the sun eases a little either side of
@@ -1155,7 +1311,7 @@ async function loadCity(query: string): Promise<void> {
         motorcycles?.update(dt, night > 0)
         cyclists?.update(dt, night > 0)
         herds?.update(dt)
-        crops?.update(dt, car.x, car.z, vehicle) // mows a strip only while you're in the combine
+        crops?.update(dt, car.x, car.z, activeVehicle) // mows a strip only while you're in the combine
         // Bubbles stream off the car when it's sunk under water above its roof.
         const CAR_ROOF = 1.5 // metres from the car's floor to its roof
         let surfaceY = -Infinity
@@ -1172,11 +1328,11 @@ async function loadCity(query: string): Promise<void> {
         // pull the camera in through tunnels, and when a building blocks the car
         camBlocked = viewBlocked(car.x, car.z, car.y + 1.5, stage.camera.position, camBlocked)
         const blocked = camBlocked
-        const target = inTunnel(car.x, car.z) ? 0.42 : blocked ? 0.45 : 1
+        const target = flying ? 1 : inTunnel(car.x, car.z) ? 0.42 : blocked ? 0.45 : 1
         // snap in quickly when blocked, ease back out gently once clear
         stage.camDistScale += (target - stage.camDistScale) * (1 - Math.exp(-(blocked ? 9 : 4) * dt))
         // bikes bank into corners; everything else stays upright
-        const leanTarget = LEANS[vehicle] ? input.steer * Math.min(1, Math.abs(fwd) / 12) * MAX_LEAN : 0
+        const leanTarget = LEANS[activeVehicle] ? input.steer * Math.min(1, Math.abs(fwd) / 12) * MAX_LEAN : 0
         lean += (leanTarget - lean) * (1 - Math.exp(-6 * dt))
         // Wheels wind on toward the lock rather than snapping to it, so the
         // angle reflects how long you've held the turn.
@@ -1189,9 +1345,24 @@ async function loadCity(query: string): Promise<void> {
         // A wheel dropping into an open manhole tips the body toward it — a quick
         // dip-and-recover. Off the ground (a jump) or floating (hovercraft) nothing
         // dips, so feed a no-hole query there and the tilt eases back to level.
-        const overOpenCover = airborne || HOVERS[vehicle] ? NO_HOLE : holeQuery
-        dip = stepDip(dip, car.x, car.z, car.heading, overOpenCover, dt)
-        syncCamera(stage, car, dt, provider, lean + dip.roll, !!HOVERS[vehicle] || onDeck || airborne, steerVis, (car.tumble ?? 0) + dip.pitch)
+        const overOpenCover = flying || airborne || HOVERS[activeVehicle] ? NO_HOLE : holeQuery
+        if (flying) {
+          if (dip.roll !== 0 || dip.pitch !== 0) dip = { roll: 0, pitch: 0 }
+        } else {
+          dip = stepDip(dip, car.x, car.z, car.heading, overOpenCover, dt)
+        }
+        syncCamera(
+          stage,
+          car,
+          dt,
+          provider,
+          lean + dip.roll,
+          flying || !!HOVERS[activeVehicle] || onDeck || airborne,
+          steerVis,
+          (car.tumble ?? 0) + dip.pitch,
+          flying ? (car.bank ?? 0) : 0,
+          flying,
+        )
         // sky dome: gradient + sun disc following the cycle (hidden in neon, which paints its own flat bg)
         const skyOn = theme.current !== 'neon'
         sky.setVisible(skyOn)
@@ -1298,6 +1469,8 @@ async function loadCity(query: string): Promise<void> {
  * one way to lay them out.
  */
 function applyMode(m: Mode): void {
+  // Aircraft are free-roam only: ground modes never activate while one is selected.
+  if (isFlying(vehicle) && m !== 'free') m = 'free'
   mode = m
   const wantsTrial = m === 'trial' || m === 'race'
   const wantsRace = m === 'race'
@@ -1366,6 +1539,7 @@ const menu = createMenu(
     onVehicle: selectVehicle,
     onMode: (m) => {
       // Recorded at start (applied on Play); applied live once a session is on.
+      if (isFlying(vehicle) && m !== 'free') return
       if (attract) mode = m
       else applyMode(m)
     },
@@ -1494,7 +1668,24 @@ const menu = createMenu(
       car.vx = 0
       car.vz = 0
       car.vy = 0
-      car.y = provider.heightAt(0, 0) + (HOVERS[vehicle] ? HOVER_H : 0)
+      car.bank = undefined
+      car.tumble = 0
+      car.tumbleRate = 0
+      if (isFlying(vehicle) && !attract) {
+        // Aircraft reset to their spawn rule at the origin: the plane in clear
+        // air above it, the helicopter on the ground.
+        const terrain = provider.heightAt(0, 0)
+        const roof = roofAt(0, 0)
+        car.y =
+          FLIES[vehicle] === 'plane'
+            ? Math.min(airspace.ceilingY, flightSpawn('plane', 0, 0, 0, terrain, roof).y)
+            : Math.max(terrain, roof ?? -Infinity)
+      } else {
+        car.y = provider.heightAt(0, 0) + (HOVERS[vehicle] ? HOVER_H : 0)
+      }
+      dip = createDip()
+      hud.setAltitude(isFlying(vehicle) && !attract ? car.y - provider.heightAt(car.x, car.z) : null)
+      hud.setAirWarning(false)
       boostTimer = 0
       boost = 0
       // Everything that was arranged around the old spot follows the car back.
@@ -1602,12 +1793,72 @@ window.addEventListener('keydown', (e) => {
 })
 // --- the menu: a live city drives itself behind it while you pick ---
 function selectVehicle(type: VehicleType): void {
-  vehicle = type
-  audio.setVehicle(type)
-  showVehicle(type)
-  if (car) {
-    car.vx = 0
-    car.vz = 0
+  if (type === vehicle) return
+  const wasFlying = isFlying(vehicle)
+  const prevMode = mode
+  const next = vehicleAfterPick(vehicle, type, mode)
+  vehicle = next.vehicle
+  const nowFlying = isFlying(vehicle)
+  if (next.mode !== prevMode) {
+    if (attract) mode = next.mode
+    else applyMode(next.mode)
+    menu.setMode(next.mode)
+  }
+  if (nowFlying) {
+    if (mode !== 'free') {
+      if (attract) mode = 'free'
+      else applyMode('free')
+    }
+    menu.setMode('free')
+  }
+  menu.setVehicle(vehicle)
+  menu.setVehicleFlying(nowFlying)
+  // Attract backdrop: an aircraft pick only records what Play will use; the
+  // stage keeps showing the ground car the demo drives.
+  const shown: VehicleType = attract && nowFlying ? 'car' : vehicle
+  showVehicle(shown)
+  audio.setVehicle(shown)
+  if (!car) return
+  if (attract) {
+    if (!nowFlying) {
+      car.vx = 0
+      car.vz = 0
+    }
+    return
+  }
+  car.vx = 0
+  car.vz = 0
+  if (nowFlying) {
+    car.vy = 0
+    car.bank = undefined
+    car.tumble = 0
+    car.tumbleRate = 0
+    if (replay.playing()) replay.stopPlay()
+    const sp = spawnAircraftAt(vehicle, car.x, car.z, car.heading)
+    car.x = sp.x
+    car.z = sp.z
+    car.y = sp.y
+    car.heading = sp.heading
+    boostTimer = 0
+    boost = 0
+    dip = createDip()
+    hud.setAltitude(car.y - provider.heightAt(car.x, car.z))
+    hud.setAirWarning(false)
+  } else if (wasFlying) {
+    // Back to a ground vehicle from mid-air: put it on the surface under it —
+    // a roof/deck when above one, terrain otherwise — never in the sky or inside
+    // a building.
+    car.vy = 0
+    car.bank = undefined
+    car.tumble = 0
+    car.tumbleRate = 0
+    const groundY = provider.heightAt(car.x, car.z)
+    const below = surfaceUnder(car.x, car.z, car.y, groundY, decks)
+    const roof = roofUnder(car.x, car.z, grid)
+    const surfaceY = roof !== null && car.y >= roof - ROOF_SNAP ? Math.max(below, roof) : below
+    car.y = surfaceY + (HOVERS[vehicle] ? HOVER_H : 0)
+    hud.setAltitude(null)
+    hud.setAirWarning(false)
   }
 }
 /**
@@ -1618,7 +1869,34 @@ function selectVehicle(type: VehicleType): void {
  */
 function enterPlay(m: Mode): void {
   attract = false
-  applyMode(m) // the one place a mode is applied: trial/race/taxi/arcade, mutually exclusive
+  const flyingPlay = isFlying(vehicle)
+  if (flyingPlay && car) {
+    // The backdrop was a ground car; show the picked aircraft and spawn it in
+    // clear air above the city's start pose.
+    if (replay.playing()) replay.stopPlay()
+    showVehicle(vehicle)
+    audio.setVehicle(vehicle)
+    menu.setVehicle(vehicle)
+    menu.setVehicleFlying(true)
+    menu.setMode('free')
+    car.vx = 0
+    car.vz = 0
+    car.vy = 0
+    car.bank = undefined
+    car.tumble = 0
+    car.tumbleRate = 0
+    const sp = spawnAircraftAt(vehicle, cityStart.x, cityStart.z, cityStart.heading)
+    car.x = sp.x
+    car.z = sp.z
+    car.y = sp.y
+    car.heading = sp.heading
+    dip = createDip()
+    boostTimer = 0
+    boost = 0
+    hud.setAltitude(car.y - provider.heightAt(car.x, car.z))
+    hud.setAirWarning(false)
+  }
+  applyMode(flyingPlay ? 'free' : m) // the one place a mode is applied: trial/race/taxi/arcade, mutually exclusive
   menu.setSessionLive(true) // PLAY→Resume; the "resume saved session" Continue is now redundant
   autopilot.setEnabled(getDemo()) // restore the demo setting (off by default → you drive)
   if (getDemo() && car) autopilot.reset(lastRoads, car)
@@ -1660,7 +1938,17 @@ void loadCity(linkCity || DEMO_CITY)
 
 // persist the session (city + car pose) so a reload resumes in place
 const saveSession = (): void => {
-  if (car && currentCity) setSession({ city: currentCity, x: car.x, z: car.z, heading: car.heading, dist: odometer })
+  if (car && currentCity) {
+    setSession({
+      city: currentCity,
+      x: car.x,
+      z: car.z,
+      heading: car.heading,
+      dist: odometer,
+      vehicle,
+      ...sessionPose(vehicle, car),
+    })
+  }
 }
 setInterval(saveSession, 3000)
 window.addEventListener('beforeunload', saveSession)
