@@ -104,13 +104,37 @@ export function buildGround(
   // The bare-earth base under it all, dusted the same.
   const baseGround = snowed(GROUND, snow)
 
+  // Uniform grid over the boxes so each vertex only tests polygons near it
+  // instead of scanning every surface and park. A box is registered in every
+  // cell its bounding box overlaps, so a polygon straddling a cell border is
+  // still found from vertices on either side. Boxes are pushed in priority
+  // order, so each cell's list keeps the same first-match-wins order as the
+  // full scan; the resulting colours are identical.
+  const cellSize = Math.max(40, ((halfSize * 2) / segments) * 4)
+  const n = Math.max(1, Math.ceil((halfSize * 2) / cellSize))
+  const grid: Box[][] = Array.from({ length: n * n }, () => [])
+  const cellOf = (v: number): number => {
+    const c = Math.floor((v + halfSize) / cellSize)
+    return c < 0 ? 0 : c >= n ? n - 1 : c
+  }
+  for (const b of boxes) {
+    if (b.maxX < -halfSize || b.minX > halfSize || b.maxZ < -halfSize || b.minZ > halfSize) continue
+    const x0 = cellOf(b.minX)
+    const x1 = cellOf(b.maxX)
+    const z0 = cellOf(b.minZ)
+    const z1 = cellOf(b.maxZ)
+    for (let cz = z0; cz <= z1; cz++) {
+      for (let cx = x0; cx <= x1; cx++) grid[cz * n + cx].push(b)
+    }
+  }
+
   const colors = new Float32Array(pos.count * 3)
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i)
     const z = pos.getZ(i)
     pos.setY(i, provider.heightAt(x, z))
     let c = baseGround
-    for (const b of boxes) {
+    for (const b of grid[cellOf(z) * n + cellOf(x)]) {
       if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ && pointInPolygon(x, z, b.ring)) {
         c = b.color
         break

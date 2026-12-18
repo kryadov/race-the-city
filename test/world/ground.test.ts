@@ -130,6 +130,65 @@ describe('buildGround land-use surfaces', () => {
   })
 })
 
+/** The colour painted on the ground vertex at world (x, z). */
+function colorAt(mesh: THREE.Mesh, x: number, z: number): { r: number; g: number; b: number } {
+  const pos = mesh.geometry.getAttribute('position') as THREE.BufferAttribute
+  const col = colorOf(mesh)
+  for (let i = 0; i < pos.count; i++) {
+    if (Math.abs(pos.getX(i) - x) < 1e-3 && Math.abs(pos.getZ(i) - z) < 1e-3) {
+      return { r: col.getX(i), g: col.getY(i), b: col.getZ(i) }
+    }
+  }
+  throw new Error(`no vertex at (${x}, ${z})`)
+}
+
+const nearColor = (a: { r: number; g: number; b: number }, c: THREE.Color): boolean =>
+  Math.abs(a.r - c.r) < 1e-4 && Math.abs(a.g - c.g) < 1e-4 && Math.abs(a.b - c.b) < 1e-4
+
+describe('buildGround spatial indexing', () => {
+  it('keeps surface priority when two surfaces overlap: earlier wins, outer still tints, bare stays bare', () => {
+    // Small meadow nested inside a large farmland ring. Listed first = higher
+    // priority, so the overlap wears meadow; farmland keeps the rest of its ring;
+    // outside both is bare ground.
+    const surfaces: Surface[] = [
+      { kind: 'meadow', ring: rect(-30, -30, 30, 30) },
+      { kind: 'farmland', ring: rect(-80, -80, 80, 80) },
+    ]
+    const mesh = buildGround(provider, HALF, [], surfaces, SEGMENTS)
+    const bare = new THREE.Color(0x5a7d4f)
+
+    expect(nearColor(colorAt(mesh, 0, 0), SURFACE_COLORS.meadow)).toBe(true) // inside both
+    expect(nearColor(colorAt(mesh, 50, 50), SURFACE_COLORS.farmland)).toBe(true) // outer only
+    expect(nearColor(colorAt(mesh, 90, 90), bare)).toBe(true) // outside both
+  })
+
+  it('colors a polygon whose bbox straddles grid-cell borders on both sides', () => {
+    // HALF=100, SEGMENTS=20 → cell = max(40, 200/20*4) = 40, so borders sit at
+    // -60, -20, 20, 60. This ring spans the border at 20 and has inside vertices
+    // at x=0 (cell [-20,20)) and x=30 (cell [20,60)) — both must be tinted.
+    const surfaces: Surface[] = [{ kind: 'residential', ring: rect(-15, -15, 35, 35) }]
+    const mesh = buildGround(provider, HALF, [], surfaces, SEGMENTS)
+
+    expect(nearColor(colorAt(mesh, -10, -10), SURFACE_COLORS.residential)).toBe(true)
+    expect(nearColor(colorAt(mesh, 0, 0), SURFACE_COLORS.residential)).toBe(true)
+    expect(nearColor(colorAt(mesh, 30, 30), SURFACE_COLORS.residential)).toBe(true)
+    expect(nearColor(colorAt(mesh, 50, 50), new THREE.Color(0x5a7d4f))).toBe(true)
+  })
+
+  it('colors vertices far from a polygon bbox corner across many cells', () => {
+    // Guards an index that only registers a polygon in one cell (e.g. its bbox
+    // min-corner cell): this ring's inside vertices reach (90, 90), many cells
+    // away from its bbox min corner at (10, 10).
+    const surfaces: Surface[] = [{ kind: 'meadow', ring: rect(10, 10, 95, 95) }]
+    const mesh = buildGround(provider, HALF, [], surfaces, SEGMENTS)
+
+    expect(nearColor(colorAt(mesh, 20, 20), SURFACE_COLORS.meadow)).toBe(true)
+    expect(nearColor(colorAt(mesh, 60, 70), SURFACE_COLORS.meadow)).toBe(true)
+    expect(nearColor(colorAt(mesh, 90, 90), SURFACE_COLORS.meadow)).toBe(true)
+    expect(nearColor(colorAt(mesh, 0, 90), new THREE.Color(0x5a7d4f))).toBe(true)
+  })
+})
+
 describe('snowed', () => {
   it('leaves a colour untouched at amount 0, whitens it at 1', () => {
     const grass = new THREE.Color(0x4c7a42)
