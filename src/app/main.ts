@@ -518,6 +518,19 @@ function spawnAircraftAt(type: VehicleType, x: number, z: number, heading: numbe
   return { ...sp, y: Math.min(airspace.ceilingY, sp.y) }
 }
 
+/**
+ * Fresh-city spawn rule for an aircraft (no saved pose): the plane starts in
+ * clear air ~60 m above the start pose; the helicopter starts on the ground at
+ * it, ready to lift off. Shared by loadCity and enterPlay so the rule can't drift.
+ */
+function freshAircraftSpawn(type: VehicleType, x: number, z: number, heading: number) {
+  const terrain = provider.heightAt(x, z)
+  if (FLIES[type] === 'helicopter') return { x, z, y: terrain, heading }
+  const roof = roofAt(x, z)
+  const sp = flightSpawn('plane', x, z, heading, terrain, roof)
+  return { ...sp, y: Math.min(airspace.ceilingY, sp.y) }
+}
+
 async function loadCity(query: string): Promise<void> {
   if (loading_) {
     queued = query // fold into the current load; it runs the moment that one lands
@@ -852,15 +865,12 @@ async function loadCity(query: string): Promise<void> {
         const fallback = flightSpawn(kind, car.x, car.z, car.heading, spawnTerrain, spawnRoof).y
         car.y = Math.min(airspace.ceilingY, Math.max(spawnSurface, sessMatch.y ?? fallback))
         car.vy = sessMatch.vy ?? 0
-      } else if (kind === 'plane') {
-        car.y = Math.min(
-          airspace.ceilingY,
-          flightSpawn('plane', car.x, car.z, car.heading, spawnTerrain, spawnRoof).y,
-        )
-        car.vy = 0
       } else {
-        // a fresh helicopter starts on the ground at the start pose
-        car.y = spawnSurface
+        const sp = freshAircraftSpawn(vehicle, car.x, car.z, car.heading)
+        car.x = sp.x
+        car.z = sp.z
+        car.y = sp.y
+        car.heading = sp.heading
         car.vy = 0
       }
       car.bank = undefined
@@ -1672,14 +1682,12 @@ const menu = createMenu(
       car.tumble = 0
       car.tumbleRate = 0
       if (isFlying(vehicle) && !attract) {
-        // Aircraft reset to their spawn rule at the origin: the plane in clear
-        // air above it, the helicopter on the ground.
-        const terrain = provider.heightAt(0, 0)
-        const roof = roofAt(0, 0)
-        car.y =
-          FLIES[vehicle] === 'plane'
-            ? Math.min(airspace.ceilingY, flightSpawn('plane', 0, 0, 0, terrain, roof).y)
-            : Math.max(terrain, roof ?? -Infinity)
+        // Aircraft reset to the same fresh-city spawn rule at the origin.
+        const sp = freshAircraftSpawn(vehicle, 0, 0, 0)
+        car.x = sp.x
+        car.z = sp.z
+        car.y = sp.y
+        car.heading = sp.heading
       } else {
         car.y = provider.heightAt(0, 0) + (HOVERS[vehicle] ? HOVER_H : 0)
       }
@@ -1871,8 +1879,9 @@ function enterPlay(m: Mode): void {
   attract = false
   const flyingPlay = isFlying(vehicle)
   if (flyingPlay && car) {
-    // The backdrop was a ground car; show the picked aircraft and spawn it in
-    // clear air above the city's start pose.
+    // The backdrop was a ground car; show the picked aircraft and spawn it by
+    // the fresh-city rule at the city's start pose (plane in clear air above,
+    // helicopter on the ground ready to lift off).
     if (replay.playing()) replay.stopPlay()
     showVehicle(vehicle)
     audio.setVehicle(vehicle)
@@ -1885,7 +1894,7 @@ function enterPlay(m: Mode): void {
     car.bank = undefined
     car.tumble = 0
     car.tumbleRate = 0
-    const sp = spawnAircraftAt(vehicle, cityStart.x, cityStart.z, cityStart.heading)
+    const sp = freshAircraftSpawn(vehicle, cityStart.x, cityStart.z, cityStart.heading)
     car.x = sp.x
     car.z = sp.z
     car.y = sp.y
