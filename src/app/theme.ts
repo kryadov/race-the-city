@@ -44,8 +44,9 @@ export interface WorldRefs {
   /** Stone gate frames stood over roads that cut through a building — static world,
    *  one merged mesh, flipped by material here. Optional: a city may have no crossing. */
   archways?: THREE.Object3D
-  /** Rooftop clutter (AC units, vents, chimneys, antennas) — instanced, static
-   *  world, flipped by material here. Optional: a city may have no flat roof. */
+  /** Rooftop clutter (AC units, vents, house chimneys, antennas, skylights,
+   *  beacons) — instanced, static world, flipped by material here. Optional: a
+   *  city may have no flat roof. */
   roofClutter?: THREE.Object3D
 }
 

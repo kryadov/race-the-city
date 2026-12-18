@@ -355,12 +355,60 @@ function serviceRowCandidates(frame: Frame, kind: RoofPropKind, side: number, st
   return pts
 }
 
+/**
+ * The single shared slot step for a civic roof: all kinds use the same pitch so
+ * every mirrored pair lines up on one grid, symmetric about the roof centre.
+ */
+const CIVIC_STEP = 2.8
+
+/**
+ * Symmetrical civic slots: mirrored pairs `(±k·step, 0)` in order, centre only
+ * at the head for a single prop, after the first pair for an odd count, and as
+ * a last resort for an even count; extra symmetric rows follow for tight shapes.
+ */
+function symmetricalCandidates(frame: Frame, count: number, step: number): LocalPoint[] {
+  const maxI = Math.min(8, Math.ceil(frame.halfU / step) + 1)
+  const maxJ = Math.min(8, Math.ceil(frame.halfV / step) + 1)
+  const pts: LocalPoint[] = []
+  const addPair = (k: number, b = 0): void => {
+    pts.push({ a: k * step, b }, { a: -k * step, b })
+  }
+  if (count <= 1) {
+    pts.push({ a: 0, b: 0 })
+    for (let k = 1; k <= maxI; k++) addPair(k)
+  } else {
+    const odd = count % 2 === 1
+    for (let k = 1; k <= maxI; k++) {
+      addPair(k)
+      if (odd && k === 1) pts.push({ a: 0, b: 0 })
+    }
+    if (!odd) pts.push({ a: 0, b: 0 }) // last resort; keep pairs first
+  }
+  // Symmetric off-centre rows only if the centre row cannot hold enough slots.
+  for (let j = 1; j <= maxJ; j++) {
+    for (let k = 1; k <= maxI; k++) {
+      pts.push(
+        { a: k * step, b: j * step },
+        { a: -k * step, b: j * step },
+        { a: k * step, b: -j * step },
+        { a: -k * step, b: -j * step },
+      )
+    }
+  }
+  return pts
+}
+
 function candidatesFor(
   prop: RoofPropKind,
   roofKind: BuildingKind,
   frame: Frame,
   side: number,
+  layout: RoofLayout,
+  slotCount: number,
 ): LocalPoint[] {
+  if (layout === 'symmetrical') {
+    return symmetricalCandidates(frame, slotCount, CIVIC_STEP)
+  }
   switch (prop) {
     case 'ac':
       if (roofKind === 'retail' || roofKind === 'apartments') {
@@ -414,8 +462,9 @@ function planFor(roof: RoofInfo, profile: RoofProfile, rng: () => number): RoofP
     if (target === 3) return ['skylight', 'skylight', 'vent']
     return ['skylight', 'vent']
   }
-  // civic: sparse, symmetrical vents with a skylight / modest AC on larger roofs.
-  if (target >= 4) return ['vent', 'vent', 'skylight', 'ac']
+  // civic: sparse, symmetrical mirrored pairs of vents/skylights (even counts)
+  // with a centre skylight for odd counts.
+  if (target >= 4) return ['vent', 'vent', 'skylight', 'skylight']
   if (target === 3) return ['vent', 'vent', 'skylight']
   if (target === 2) return ['vent', 'vent']
   return ['vent']
@@ -494,7 +543,7 @@ export function roofPropSpots(roof: RoofInfo): RoofPropSpot[] {
       continue
     }
     const margin = EDGE_INSET + PROP_RADIUS[propKind] + POS_JITTER
-    const candidates = candidatesFor(propKind, roof.kind, frame, side)
+    const candidates = candidatesFor(propKind, roof.kind, frame, side, profile.layout, plan.length)
     let placed: RoofPropSpot | null = null
     for (const c of candidates) {
       const base = frame.point(c.a, c.b)
@@ -502,12 +551,17 @@ export function roofPropSpots(roof: RoofInfo): RoofPropSpot[] {
       if (distToEdges(base.x, base.z, ring) < margin) continue
       if (tooClose(base.x, base.z, propKind, spots)) continue
 
-      const da = (rng() * 2 - 1) * POS_JITTER
-      const db = (rng() * 2 - 1) * POS_JITTER
+      // Civic keeps exact mirror symmetry: no positional nudge on the shared
+      // symmetric slot grid (rot/scale still vary). Other layouts allow a tiny
+      // deterministic nudge, but it must still clear edge inset AND separation.
+      const jitter = profile.layout === 'symmetrical' ? 0 : POS_JITTER
+      const da = (rng() * 2 - 1) * jitter
+      const db = (rng() * 2 - 1) * jitter
       const nudged = frame.point(c.a + da, c.b + db)
       const nudgeOk =
         pointInPolygon(nudged.x, nudged.z, ring) &&
-        distToEdges(nudged.x, nudged.z, ring) >= EDGE_INSET + PROP_RADIUS[propKind]
+        distToEdges(nudged.x, nudged.z, ring) >= EDGE_INSET + PROP_RADIUS[propKind] &&
+        !tooClose(nudged.x, nudged.z, propKind, spots)
       const final = nudgeOk ? nudged : base
       const rot = normalizeAngle(frame.angle + rng() * ROT_JITTER)
       const scale = 0.9 + rng() * 0.2
@@ -548,7 +602,7 @@ const MATERIAL_COLOR: Record<RoofPropKind, number> = {
   chimney: 0x9a6b55, // brick / terracotta — houses only
   antenna: 0x4f565c, // dark metal
   skylight: 0x8fb6c9, // cool blue glass
-  beacon: 0x4f565c, // dark housing with red emissive lens
+  beacon: 0xd7d9d6, // off-white housing with red emissive lens
 }
 
 const boxAt = (w: number, h: number, d: number, y: number, x = 0, z = 0): THREE.BufferGeometry => {

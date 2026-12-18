@@ -297,15 +297,59 @@ describe('roofPropSpots — structured placement', () => {
     }
   })
 
-  it('spaces props apart (no splat/overlap) and never puts the beacon anywhere but the antenna', () => {
-    const spots = roofPropSpots(roof('office', 24, 24, 48))
-    for (let i = 0; i < spots.length; i++) {
-      for (let j = i + 1; j < spots.length; j++) {
-        if (spots[i].kind === 'beacon' || spots[j].kind === 'beacon') continue
-        const d = Math.hypot(spots[i].x - spots[j].x, spots[i].z - spots[j].z)
-        expect(d).toBeGreaterThanOrEqual(0.8)
+  it('lays civic roofs out as mirror-symmetric pairs about the roof centre for counts 2, 3 and 4', () => {
+    expect(roofProfile('civic', 9, 704).layout).toBe('symmetrical')
+    const cases: [number, number, number][] = [
+      [12, 10, 2], // 120 m²
+      [20, 14, 3], // 280 m²
+      [32, 22, 4], // 704 m²
+    ]
+    for (const [w, d, count] of cases) {
+      for (const angle of [0, 0.5]) {
+        const r = roof('civic', w, d, 9, 9, angle)
+        const spots = roofPropSpots(r)
+        expect(spots.length, `civic ${w}x${d} count`).toBe(count)
+        const f = longAxis(r.footprint)
+        const local = spots.map((s) => ({
+          ...s,
+          a: s.x * f.ux + s.z * f.uz,
+          b: s.x * f.vx + s.z * f.vz,
+        }))
+        for (const s of local) {
+          // Exact mirror across the roof centre on the oriented frame (a → −a, same b, same kind).
+          const mirror = local.find(
+            (t) =>
+              t.kind === s.kind &&
+              Math.abs(t.a + s.a) < 1e-6 &&
+              Math.abs(t.b - s.b) < 1e-6,
+          )
+          expect(mirror, `civic ${w}x${d}@${angle} ${s.kind} mirror`).toBeDefined()
+        }
       }
     }
+  })
+
+  it('spaces props apart (no splat/overlap) and never puts the beacon anywhere but the antenna', () => {
+    const roofs: RoofInfo[] = [
+      roof('office', 24, 24, 48),
+      roof('retail', 30, 20, 8),
+      roof('industrial', 40, 24, 10),
+      roof('civic', 32, 22, 9),
+      roof('apartments', 22, 15, 12),
+      roof('house', 12, 10, 7),
+    ]
+    for (const r of roofs) {
+      const spots = roofPropSpots(r)
+      for (let i = 0; i < spots.length; i++) {
+        for (let j = i + 1; j < spots.length; j++) {
+          if (spots[i].kind === 'beacon' || spots[j].kind === 'beacon') continue
+          const d = Math.hypot(spots[i].x - spots[j].x, spots[i].z - spots[j].z)
+          // Smallest valid separation is vent+vent = 0.28+0.28+0.35 = 0.91 m.
+          expect(d, `${r.kind} ${spots[i].kind}/${spots[j].kind} separation`).toBeGreaterThanOrEqual(0.9)
+        }
+      }
+    }
+    const spots = roofPropSpots(roofs[0])
     const beacons = spots.filter((s) => s.kind === 'beacon')
     const antennas = spots.filter((s) => s.kind === 'antenna')
     expect(beacons.length).toBeLessThanOrEqual(antennas.length)
@@ -342,8 +386,15 @@ describe('buildRoofClutter', () => {
 
     const names = meshes.map((m) => m.name)
     expect(new Set(names).size).toBe(names.length)
+    const kindCounts = new Map<RoofPropKind, number>()
+    for (const s of allSpots) kindCounts.set(s.kind, (kindCounts.get(s.kind) ?? 0) + 1)
     for (const m of meshes) {
       expect(m.name.startsWith('roof-')).toBe(true)
+      const kind = m.name.slice('roof-'.length) as RoofPropKind
+      // Every instance of a kind shares this one mesh's geometry + material.
+      expect(m.count).toBe(kindCounts.get(kind))
+      expect(m.instanceMatrix.count).toBe(m.count)
+      expect(m.instanceMatrix.array.length).toBe(m.count * 16)
       expect(m.userData.tile).toBeUndefined()
       expect(m.castShadow).toBe(false)
       expect(m.receiveShadow).toBe(false)
@@ -355,12 +406,30 @@ describe('buildRoofClutter', () => {
       expect(Number.isFinite(bs.radius)).toBe(true)
       expect(bs.radius).toBeGreaterThan(0)
       expect((m as THREE.InstancedMesh).isInstancedMesh).toBe(true)
-      // Shared per kind: one mesh per kind, one geometry + one material.
-      expect(m.geometry).toBe(m.geometry)
       expect((m.material as THREE.Material).isMaterial).toBe(true)
     }
+    // Each kind has exactly one geometry and one material for the whole city.
+    expect(new Set(meshes.map((m) => m.geometry)).size).toBe(meshes.length)
+    expect(new Set(meshes.map((m) => m.material)).size).toBe(meshes.length)
     const kindSet = new Set(allSpots.map((s) => s.kind))
     expect(new Set(meshes.map((m) => m.name.slice('roof-'.length)))).toEqual(new Set<string>(kindSet))
+  })
+
+  it('keeps one global mesh per kind across distant roofs in different tiles (no per-tile split)', () => {
+    const roofs: RoofInfo[] = [
+      roof('retail', 30, 20, 8, 8, 0, 0, 0),
+      roof('retail', 30, 20, 8, 8, 0, 650, 0),
+    ]
+    const spots = roofs.flatMap((r) => roofPropSpots(r))
+    const rc = buildRoofClutter(roofs)
+    const meshes = instanced(rc.object)
+    const names = meshes.map((m) => m.name)
+    expect(new Set(names).size).toBe(names.length)
+    for (const m of meshes) {
+      const kind = m.name.slice('roof-'.length) as RoofPropKind
+      expect(m.count).toBe(spots.filter((s) => s.kind === kind).length)
+      expect(m.userData.tile).toBeUndefined()
+    }
   })
 
   it('uses the cool research palette — brick brown only for house chimneys', () => {
@@ -375,9 +444,16 @@ describe('buildRoofClutter', () => {
     const rcA = buildRoofClutter(nonHouse)
     const meshesA = instanced(rcA.object)
     expect(meshesA.some((m) => m.name === 'roof-chimney')).toBe(false)
+    const seen = new Set<number>()
     for (const m of meshesA) {
       const mat = m.material as THREE.MeshStandardMaterial
-      expect(cool.has(mat.color.getHex()), `${m.name} color`).toBe(true)
+      const hex = mat.color.getHex()
+      seen.add(hex)
+      expect(cool.has(hex), `${m.name} color`).toBe(true)
+    }
+    // Every cool palette entry (including the off-white beacon housing) is really used.
+    for (const hex of cool) {
+      expect(seen.has(hex), `palette 0x${hex.toString(16)} used`).toBe(true)
     }
 
     const rcB = buildRoofClutter([roof('house', 12, 10, 7)])
