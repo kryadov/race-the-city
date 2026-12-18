@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { bboxAround } from '../../src/geo/overpass'
-import { countQuery, probeRings } from '../../src/geo/ringProbe'
+import { countQuery, probeRings, PROBE_TIMEOUT_MS } from '../../src/geo/ringProbe'
 
 const CENTER = { lat: 41.7151, lon: 44.8271 }
 const BOX = { south: 41.71, west: 44.82, north: 41.72, east: 44.83 }
@@ -8,7 +8,35 @@ const realFetch = globalThis.fetch
 
 afterEach(() => {
   globalThis.fetch = realFetch
+  vi.useRealTimers()
 })
+
+/**
+ * A mock fetch whose requests hang until their AbortSignal fires, then reject.
+ * Tracks how many are still in flight so tests can assert none are left behind.
+ */
+function hangingFetch(onCall?: (n: number, init: unknown) => unknown) {
+  const signals: AbortSignal[] = []
+  let pending = 0
+  let calls = 0
+  const fetchMock = vi.fn((_url: unknown, init: unknown) => {
+    calls++
+    const override = onCall?.(calls, init)
+    if (override !== undefined) return override
+    const signal = (init as { signal?: AbortSignal }).signal
+    pending++
+    if (signal) signals.push(signal)
+    return new Promise((_resolve, reject) => {
+      const fail = (): void => {
+        pending--
+        reject(new DOMException('Aborted', 'AbortError'))
+      }
+      if (signal?.aborted) fail()
+      else signal?.addEventListener('abort', fail, { once: true })
+    })
+  })
+  return { fetchMock, signals, pending: () => pending, calls: () => calls }
+}
 
 const queryOf = (init: unknown): string =>
   decodeURIComponent(String((init as { body: string }).body).replace(/^data=/, ''))
@@ -138,5 +166,57 @@ describe('probeRings', () => {
   it('returns null on an HTTP error', async () => {
     globalThis.fetch = vi.fn(async () => ({ ok: false, status: 429 })) as unknown as typeof fetch
     await expect(probeRings(CENTER)).resolves.toBeNull()
+  })
+
+  it('does nothing when the outer signal is already aborted', async () => {
+    const ctrl = new AbortController()
+    ctrl.abort()
+    const fetchMock = vi.fn(async () => count(5))
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    await expect(probeRings(CENTER, ctrl.signal)).resolves.toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('aborts all in-flight requests and returns null when the outer signal aborts mid-flight', async () => {
+    const hang = hangingFetch()
+    globalThis.fetch = hang.fetchMock as unknown as typeof fetch
+    const ctrl = new AbortController()
+    const p = probeRings(CENTER, ctrl.signal)
+    await Promise.resolve()
+    expect(hang.calls()).toBe(6)
+    expect(hang.pending()).toBe(6)
+    ctrl.abort()
+    await expect(p).resolves.toBeNull()
+    expect(hang.pending()).toBe(0)
+    expect(hang.signals).toHaveLength(6)
+    for (const s of hang.signals) expect(s.aborted).toBe(true)
+  })
+
+  it('aborts sibling requests as soon as one count fails, leaving none in flight', async () => {
+    // The first request answers with a malformed count; the other five hang until
+    // the shared controller aborts them.
+    const hang = hangingFetch((n) =>
+      n === 1 ? Promise.resolve(ok([{ type: 'count', tags: { ways: 'nope' } }])) : undefined,
+    )
+    globalThis.fetch = hang.fetchMock as unknown as typeof fetch
+    await expect(probeRings(CENTER)).resolves.toBeNull()
+    expect(hang.calls()).toBe(6)
+    expect(hang.pending()).toBe(0)
+    for (const s of hang.signals) expect(s.aborted).toBe(true)
+  })
+
+  it('times out after a short ceiling, aborting all requests and returning null', async () => {
+    expect(PROBE_TIMEOUT_MS).toBeLessThanOrEqual(10_000)
+    vi.useFakeTimers()
+    const hang = hangingFetch()
+    globalThis.fetch = hang.fetchMock as unknown as typeof fetch
+    const p = probeRings(CENTER)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(hang.calls()).toBe(6)
+    expect(hang.pending()).toBe(6)
+    await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS)
+    await expect(p).resolves.toBeNull()
+    expect(hang.pending()).toBe(0)
+    for (const s of hang.signals) expect(s.aborted).toBe(true)
   })
 })

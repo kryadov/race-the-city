@@ -113,6 +113,7 @@ import { t } from '../i18n/i18n'
 import { geocode } from '../geo/geocode'
 import { bboxAround, fetchOsm, overpassQuery } from '../geo/overpass'
 import { probeRings } from '../geo/ringProbe'
+import { readCachedRadius, writeCachedRadius } from '../geo/mapRadiusCache'
 import { bboxKey, cacheGet, cachePut, cacheGetStale } from '../geo/cache'
 import { parseOsm } from '../geo/parse'
 import type { OverpassResponse } from '../geo/parse'
@@ -149,7 +150,7 @@ import { rectBounds, confineToBounds } from '../world/bounds'
 import { createTileCuller, type TileCuller } from '../world/tile'
 import { airspaceFor, type Airspace } from '../world/airBounds'
 import { createMistWall, type MistWall } from '../world/mistWall'
-import { BASE_RADIUS, DEFAULT_RADIUS, chooseRadius, extentFor, groundSegmentsFor } from '../world/mapSize'
+import { BASE_RADIUS, extentFor, groundSegmentsFor, radiusFromProbe } from '../world/mapSize'
 import { SpatialGrid } from '../physics/grid'
 import { roofUnder } from '../physics/collide'
 import { hittable, pointInPolygon, resolveAgainstCircles, bounce, type Circle } from '../physics/collide'
@@ -624,15 +625,24 @@ async function loadCity(query: string): Promise<void> {
       history.replaceState(null, '', u)
     }
     // Pick the city's map radius: the baked demo is fixed at the baseline 1 km
-    // asset; a real city asks Overpass how much fabric sits in the two rings
-    // outside the baseline and grows to 1.5 or 2 km when the data justifies it.
-    // A failed or malformed probe falls back to the 1.5 km default.
+    // asset. A real city reuses the radius remembered for its centre (skipping
+    // the probe network call entirely); otherwise it asks Overpass how much
+    // fabric sits in the two rings outside the baseline and grows to 1.5 or
+    // 2 km when the data justifies it. A failed/timed-out probe falls back to
+    // the baseline 1 km radius, so a city cached under the original 1 km bbox
+    // still loads offline. Only a successful probe choice is remembered.
     let radius = BASE_RADIUS
     if (!isDemo) {
-      loading.show(t('loading.osm'), 0.1)
-      const probe = await probeRings(center, loadAbort.signal)
-      if (loadAbort.signal.aborted) throw new DOMException('Aborted', 'AbortError')
-      radius = probe ? chooseRadius(probe.ring1500, probe.ring2000) : DEFAULT_RADIUS
+      const cachedRadius = readCachedRadius(center)
+      if (cachedRadius !== null) {
+        radius = cachedRadius
+      } else {
+        loading.show(t('loading.osm'), 0.1)
+        const probe = await probeRings(center, loadAbort.signal)
+        if (loadAbort.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+        radius = radiusFromProbe(probe)
+        if (probe) writeCachedRadius(center, radius)
+      }
     }
     const ext = extentFor(radius)
     const projector = new Projector(center)

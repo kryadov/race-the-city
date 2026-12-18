@@ -36,6 +36,18 @@ export function chooseRadius(ringTo1500: RingProbe, ringTo2000: RingProbe): numb
   return MAX_RADIUS
 }
 
+/**
+ * Pick a radius from a probe result, with the offline/error fallback baked in:
+ * a failed probe (`null`) falls back to the baseline 1 km radius so a city cached
+ * under the original 1 km bbox still loads when Overpass is unreachable, rather
+ * than demanding a wider bbox's cache.
+ */
+export function radiusFromProbe(
+  probe: { ring1500: RingProbe; ring2000: RingProbe } | null,
+): number {
+  return probe ? chooseRadius(probe.ring1500, probe.ring2000) : BASE_RADIUS
+}
+
 export interface WorldExtent {
   radius: number
   edgeSoft: number
