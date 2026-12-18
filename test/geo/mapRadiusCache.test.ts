@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   RADIUS_CACHE_TTL_MS,
+  createPendingRadiusWrite,
   formatCachedRadius,
   isValidMapRadius,
   parseCachedRadius,
@@ -9,6 +10,7 @@ import {
   writeCachedRadius,
   type RadiusStorage,
 } from '../../src/geo/mapRadiusCache'
+import { radiusFromProbe } from '../../src/world/mapSize'
 
 const CENTER = { lat: 41.7151, lon: 44.8271 }
 const NOW = 1_700_000_000_000
@@ -84,5 +86,47 @@ describe('mapRadiusCache', () => {
     expect(() => writeCachedRadius(CENTER, 1500, NOW, throwing)).not.toThrow()
     expect(readCachedRadius(CENTER, NOW, null)).toBeNull()
     expect(() => writeCachedRadius(CENTER, 1500, NOW, null)).not.toThrow()
+  })
+
+  describe('deferred radius commit', () => {
+    const richProbe = {
+      ring1500: { buildings: 100, roads: 50 },
+      ring2000: { buildings: 500, roads: 300 },
+    }
+
+    /** Model a load: probe chooses 1500/2000, then OSM fetch either fails or succeeds. */
+    const runLoad = (probe: typeof richProbe | null, osmOk: boolean, store: RadiusStorage): void => {
+      const radius = radiusFromProbe(probe)
+      const pending = createPendingRadiusWrite(CENTER, probe, radius, NOW, store)
+      if (!osmOk) return // OSM fetch threw before the load could commit
+      pending?.commit()
+    }
+
+    it('does not cache a probed radius when the city fetch fails before commit', () => {
+      const store = fakeStorage()
+      runLoad(richProbe, false, store) // probe succeeded (2000 chosen), fetch failed
+      expect(readCachedRadius(CENTER, NOW, store)).toBeNull()
+      expect(store.data.size).toBe(0)
+    })
+
+    it('caches the probed radius once the city load commits (idempotently)', () => {
+      const store = fakeStorage()
+      const pending = createPendingRadiusWrite(CENTER, richProbe, 2000, NOW, store)
+      expect(pending).not.toBeNull()
+      expect(readCachedRadius(CENTER, NOW, store)).toBeNull()
+      pending!.commit()
+      pending!.commit() // a second commit is a no-op
+      expect(readCachedRadius(CENTER, NOW, store)).toBe(2000)
+      expect(store.data.size).toBe(1)
+    })
+
+    it('creates no pending write for a failed probe even if a load commits', () => {
+      const store = fakeStorage()
+      const pending = createPendingRadiusWrite(CENTER, null, 1000, NOW, store)
+      expect(pending).toBeNull()
+      runLoad(null, true, store)
+      expect(store.data.size).toBe(0)
+      expect(readCachedRadius(CENTER, NOW, store)).toBeNull()
+    })
   })
 })

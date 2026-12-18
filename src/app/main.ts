@@ -113,7 +113,7 @@ import { t } from '../i18n/i18n'
 import { geocode } from '../geo/geocode'
 import { bboxAround, fetchOsm, overpassQuery } from '../geo/overpass'
 import { probeRings } from '../geo/ringProbe'
-import { readCachedRadius, writeCachedRadius } from '../geo/mapRadiusCache'
+import { createPendingRadiusWrite, readCachedRadius, type PendingRadiusWrite } from '../geo/mapRadiusCache'
 import { bboxKey, cacheGet, cachePut, cacheGetStale } from '../geo/cache'
 import { parseOsm } from '../geo/parse'
 import type { OverpassResponse } from '../geo/parse'
@@ -649,6 +649,7 @@ async function loadCity(query: string): Promise<void> {
     // the baseline 1 km radius, so a city cached under the original 1 km bbox
     // still loads offline. Only a successful probe choice is remembered.
     let radius = BASE_RADIUS
+    let pendingRadius: PendingRadiusWrite | null = null
     if (radiusOverride !== null) {
       // Forced measurement radius: no adaptive probe, no radius cache.
       radius = radiusOverride
@@ -661,7 +662,10 @@ async function loadCity(query: string): Promise<void> {
         const probe = await probeRings(center, loadAbort.signal)
         if (loadAbort.signal.aborted) throw new DOMException('Aborted', 'AbortError')
         radius = radiusFromProbe(probe)
-        if (probe) writeCachedRadius(center, radius)
+        // Remember the probed radius only after this city has actually loaded
+        // (committed next to perf.markLoad), so a later fetch/build failure
+        // cannot cache a wider radius with no wider OSM cache behind it.
+        pendingRadius = createPendingRadiusWrite(center, probe, radius)
       }
     }
     const ext = extentFor(radius)
@@ -843,6 +847,9 @@ async function loadCity(query: string): Promise<void> {
       })
     }
     tileCuller = createTileCuller(tileObjects)
+    // Neon edge overlays are built lazily (and rebuilt on city switch): track
+    // them for distance culling whenever the theme builds them.
+    theme.onEdgesBuilt = () => tileCuller?.track(theme.edgeLines)
     // Standing crop over the farmland fields — mown to stubble where the combine
     // drives. Built before setWorld so its materials are registered for the neon
     // flip (it is static world, not a tagged mover). Disposed + rebuilt per city so
@@ -1078,6 +1085,9 @@ async function loadCity(query: string): Promise<void> {
     // Load time covers everything from loadCity start through build + warm-up
     // render, i.e. until the first playable city frame can run.
     perf.markLoad(performance.now() - loadStarted, radius)
+    // The city built and warm-up rendered: now it is safe to remember a probed
+    // radius for this centre (30-day cache).
+    pendingRadius?.commit()
     perfLastFrameAt = performance.now() // first frame interval starts once playable
     menu.revealCity() // a city is on the canvas now — fade the animated boot backdrop
 

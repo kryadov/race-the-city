@@ -37,8 +37,15 @@ export function tileBucket<T>(buckets: Map<string, T>, x: number, z: number, cre
 }
 
 export interface TileCuller {
-  /** Per-frame visibility pass: tiles outside the view frustum or past `cullDist` hidden. */
+  /**
+   * Per-frame visibility pass: distance-cull tiles and tracked edge overlays
+   * past `cullDist`. Frustum culling is left to the renderer per pass (main
+   * camera and shadow camera each cull by bounds), so shadow casters behind
+   * the camera stay visible to the shadow pass.
+   */
   update(camera: THREE.Camera, cullDist?: number): void
+  /** Register extra scene-root objects (e.g. neon edge overlays) to distance-cull. */
+  track(objects: Iterable<THREE.Object3D>): void
 }
 
 interface TileEntry {
@@ -90,23 +97,29 @@ function boundsOf(object: THREE.Object3D): THREE.Sphere {
 }
 
 /**
- * Build a per-frame tile culler. A tile is visible only when its bounds are
- * inside the camera frustum AND its nearest edge is within `cullDist` metres of
- * the camera (centre distance minus the bounds radius, so a large tile or a big
- * single-mesh lake stays visible while any part of it is in range): tiles
- * behind the camera are hidden even when close, and far tiles are rejected by
- * a squared-distance test before touching the frustum.
+ * Build a per-frame distance culler. A tile is visible while its nearest edge
+ * is within `cullDist` metres of the camera (centre distance minus the bounds
+ * radius, so a large tile or a big single-mesh lake stays visible while any
+ * part of it is in range). Frustum culling is NOT done here: three.js culls
+ * each visible object's bounding sphere separately for the main camera and the
+ * shadow camera, so tiles behind the camera can still cast their shadows.
+ *
+ * Tracked objects flagged `userData.tileEdge` (neon edge outlines) are
+ * distance-culled too, and additionally mirror the theme's
+ * `userData.edgeOn` flag so neon-off hides them even when near.
  */
 export function createTileCuller(tiles: THREE.Object3D[], cullDist = 950): TileCuller {
-  const entries: TileEntry[] = tiles.map((object) => ({ object, sphere: boundsOf(object) }))
-  const frustum = new THREE.Frustum()
-  const projScreen = new THREE.Matrix4()
+  const entries: TileEntry[] = []
+  const tracked = new Set<THREE.Object3D>()
+  const add = (object: THREE.Object3D): void => {
+    if (tracked.has(object)) return
+    tracked.add(object)
+    entries.push({ object, sphere: boundsOf(object) })
+  }
+  for (const object of tiles) add(object)
 
   return {
     update(camera: THREE.Camera, dist = cullDist): void {
-      camera.updateMatrixWorld()
-      projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
-      frustum.setFromProjectionMatrix(projScreen)
       const cam = camera.position
       for (const { object, sphere } of entries) {
         const dx = sphere.center.x - cam.x
@@ -116,8 +129,12 @@ export function createTileCuller(tiles: THREE.Object3D[], cullDist = 950): TileC
         // single-mesh lake stays visible while its near edge is within range.
         const reach = dist + sphere.radius
         const nearEnough = dx * dx + dy * dy + dz * dz <= reach * reach
-        object.visible = nearEnough && frustum.intersectsSphere(sphere)
+        const lit = object.userData.tileEdge !== true || object.userData.edgeOn === true
+        object.visible = nearEnough && lit
       }
+    },
+    track(objects: Iterable<THREE.Object3D>): void {
+      for (const object of objects) add(object)
     },
   }
 }

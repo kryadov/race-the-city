@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import * as THREE from 'three'
 import { ThemeController } from '../../src/app/theme'
+import { createTileCuller } from '../../src/world/tile'
 import type { Stage } from '../../src/app/scene'
 
 const DAY_BG = 0x9fc4e8
@@ -192,6 +193,50 @@ describe('ThemeController', () => {
 
     theme.toggle() // neon
     expect(mat.wireframe).toBe(false)
+  })
+
+  it('distance-culls neon edges with their tiles: near shows in neon, far hides, day hides all', () => {
+    const { stage, scene } = makeStage()
+    const theme = new ThemeController(stage)
+    const makeTileMesh = (z: number) => {
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(2, 3, 2).translate(0, 1.5, z),
+        new THREE.MeshStandardMaterial(),
+      )
+      mesh.userData.tile = true
+      return mesh
+    }
+    const near = makeTileMesh(100)
+    const far = makeTileMesh(2000)
+    const buildings = new THREE.Group()
+    buildings.add(near, far)
+    const world = { ...makeWorld(), buildings, roads: new THREE.Group() }
+    const culler = createTileCuller([near, far])
+    theme.onEdgesBuilt = () => culler.track(theme.edgeLines)
+    theme.setWorld(world)
+
+    const cam = new THREE.PerspectiveCamera(60, 1, 0.1, 5000)
+    cam.position.set(0, 0, 0)
+    cam.lookAt(0, 0, 1)
+    cam.updateMatrixWorld()
+
+    culler.update(cam)
+    expect(near.visible).toBe(true)
+    expect(far.visible).toBe(false)
+
+    theme.toggle() // neon: edge lines built and tracked
+    const edges = scene.children.filter((o): o is THREE.LineSegments => o instanceof THREE.LineSegments)
+    expect(edges.length).toBe(2)
+    culler.update(cam)
+    const nearEdge = edges.find((e) => e.geometry.boundingSphere!.center.z < 500)!
+    const farEdge = edges.find((e) => e.geometry.boundingSphere!.center.z > 500)!
+    expect(nearEdge.visible).toBe(true)
+    expect(farEdge.visible).toBe(false)
+
+    theme.toggle() // day: all edges hidden
+    culler.update(cam)
+    expect(nearEdge.visible).toBe(false)
+    expect(farEdge.visible).toBe(false)
   })
 
   it('reapplies neon to a newly loaded world (edges rebuilt, solids hidden)', () => {

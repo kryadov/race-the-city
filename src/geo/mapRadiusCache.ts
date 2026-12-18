@@ -63,6 +63,35 @@ export function readCachedRadius(
   }
 }
 
+/**
+ * A radius chosen by a successful probe, remembered only once the city load
+ * actually succeeds (`commit()`). Keeping the write deferred prevents a probe
+ * from caching 1500/2000 when the OSM fetch later fails and leaves no wider
+ * OSM cache behind — which would break the offline 1 km lifeline.
+ */
+export interface PendingRadiusWrite {
+  commit(): void
+}
+
+/** Pending cache write for a successful probe; null when the probe failed. */
+export function createPendingRadiusWrite(
+  center: LatLon,
+  probe: unknown,
+  radius: number,
+  now: number = Date.now(),
+  storage: RadiusStorage | null = defaultStorage(),
+): PendingRadiusWrite | null {
+  if (!probe || !isValidMapRadius(radius)) return null
+  let committed = false
+  return {
+    commit(): void {
+      if (committed) return
+      committed = true
+      writeCachedRadius(center, radius, now, storage)
+    },
+  }
+}
+
 /** Remember a successfully probed radius; invalid values and storage errors are ignored. */
 export function writeCachedRadius(
   center: LatLon,

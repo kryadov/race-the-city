@@ -78,10 +78,21 @@ export class ThemeController {
   /** Called after every mode change so the UI can reflect the current view. */
   onChange: ((mode: ViewMode) => void) | null = null
 
+  /**
+   * Called whenever lazy neon edge overlays are (re)built, so the tile culler
+   * can register them for distance culling.
+   */
+  onEdgesBuilt: (() => void) | null = null
+
   constructor(private readonly stage: Stage) {}
 
   get current(): ViewMode {
     return this.mode
+  }
+
+  /** Scene-root neon edge overlays currently owned by this controller. */
+  get edgeLines(): readonly THREE.LineSegments[] {
+    return this.edges
   }
 
   /** Attach a freshly built world; drops the previous neon edges and reapplies. */
@@ -204,6 +215,10 @@ export class ThemeController {
           new THREE.LineBasicMaterial({ color }),
         )
         line.visible = false
+        // Tagged so the tile culler distance-culls each overlay with its tile,
+        // while `edgeOn` mirrors the neon/day state the theme applies below.
+        line.userData.tileEdge = true
+        line.userData.edgeOn = false
         this.stage.scene.add(line)
         this.edges.push(line)
       })
@@ -211,6 +226,7 @@ export class ThemeController {
     addEdges(this.world.buildings, BUILDING_EDGE)
     addEdges(this.world.roads, ROAD_EDGE)
     this.edgesBuilt = true
+    this.onEdgesBuilt?.()
   }
 
   private disposeEdges(): void {
@@ -235,7 +251,10 @@ export class ThemeController {
       if (neon) groundMat.color.setHex(NEON_GROUND)
       else groundMat.color.copy(this.dayGroundColor)
     }
-    for (const line of this.edges) line.visible = neon
+    for (const line of this.edges) {
+      line.userData.edgeOn = neon
+      line.visible = neon
+    }
     for (const e of this.neonMats) {
       if (neon) {
         e.mat.wireframe = true

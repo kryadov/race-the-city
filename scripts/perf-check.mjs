@@ -28,9 +28,10 @@ import { readFile } from 'node:fs/promises'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { extname, join } from 'node:path'
+import { extname, join, resolve, sep } from 'node:path'
 
 const DIST = 'dist'
+const DIST_ROOT = resolve(DIST)
 const PORT = 4320
 const DEFAULT_FRAMES = 180
 const DEFAULT_TIMEOUT_MS = 6 * 60 * 1000
@@ -112,9 +113,22 @@ const server = createServer(async (req, res) => {
     return res.end(PAGE)
   }
   try {
-    const rel = decodeURIComponent(pathname).replace(/^\/+/, '')
-    const body = await readFile(join(DIST, rel))
-    res.writeHead(200, { 'Content-Type': TYPES[extname(rel)] ?? 'application/octet-stream' })
+    let rel
+    try {
+      rel = decodeURIComponent(pathname).replace(/^\/+/, '')
+    } catch {
+      res.writeHead(400).end()
+      return
+    }
+    // Serve only files inside dist/: reject traversal segments, NUL bytes and
+    // anything that resolves outside the build root (encoded dots, `..\\`, …).
+    const target = resolve(DIST_ROOT, rel)
+    if (rel.includes('\0') || rel.split(/[\\/]/).includes('..') || !target.startsWith(DIST_ROOT + sep)) {
+      res.writeHead(403).end()
+      return
+    }
+    const body = await readFile(target)
+    res.writeHead(200, { 'Content-Type': TYPES[extname(target)] ?? 'application/octet-stream' })
     res.end(body)
   } catch {
     res.writeHead(404).end()
@@ -133,7 +147,7 @@ if (!CHROME) {
   process.exit(1)
 }
 
-const pageUrl = `http://localhost:${PORT}/perf.html?city=${encodeURIComponent(city)}&perf=1&radius=${radius}&frames=${frames}`
+const pageUrl = `http://127.0.0.1:${PORT}/perf.html?city=${encodeURIComponent(city)}&perf=1&radius=${radius}&frames=${frames}`
 const profileDir = mkdtempSync(join(tmpdir(), 'rtc-perf-'))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -332,6 +346,6 @@ server.on('error', (e) => {
   process.exit(1)
 })
 
-server.listen(PORT, () => {
+server.listen(PORT, '127.0.0.1', () => {
   void run()
 })

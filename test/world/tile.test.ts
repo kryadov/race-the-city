@@ -68,11 +68,14 @@ describe('createTileCuller', () => {
     expect(near.visible).toBe(true)
   })
 
-  it('hides a tile behind the camera even when it is close', () => {
+  it('keeps a tile behind the camera visible within cullDist so the shadow pass can see it', () => {
+    // The culler only distance-culls; the renderer frustum-culls each pass
+    // separately (main camera and shadow camera), so a behind-camera tile must
+    // stay visible for the shadow pass.
     const behind = meshAt(0, 0, -100)
     const culler = createTileCuller([behind])
     culler.update(cameraLookingPlusZ())
-    expect(behind.visible).toBe(false)
+    expect(behind.visible).toBe(true)
   })
 
   it('hides a tile in front but beyond cullDist (through the far plane)', () => {
@@ -99,17 +102,17 @@ describe('createTileCuller', () => {
     expect(large.visible).toBe(false)
   })
 
-  it('re-shows a tile when the camera turns back toward it', () => {
+  it('re-shows a tile when the camera moves closer', () => {
     const mesh = meshAt(0, 0, 100)
     const cam = cameraLookingPlusZ()
     const culler = createTileCuller([mesh, meshAt(0, 0, -150)])
 
-    cam.lookAt(0, 0, -1)
+    cam.position.set(0, 0, -1200) // 1300 m from the mesh, past cullDist
     cam.updateMatrixWorld()
     culler.update(cam)
     expect(mesh.visible).toBe(false)
 
-    cam.lookAt(0, 0, 1)
+    cam.position.set(0, 0, 0)
     cam.updateMatrixWorld()
     culler.update(cam)
     expect(mesh.visible).toBe(true)
@@ -137,15 +140,15 @@ describe('createTileCuller', () => {
     expect(mesh.geometry.boundingSphere).toBe(sphere)
   })
 
-  it('culls a Group by the combined bounds of its children', () => {
+  it('distance-culls a Group by the combined bounds of its children', () => {
     const nearGroup = new THREE.Group()
     nearGroup.add(meshAt(0, 0, 100))
-    const behindGroup = new THREE.Group()
-    behindGroup.add(meshAt(0, 0, -100))
-    const culler = createTileCuller([nearGroup, behindGroup])
+    const farGroup = new THREE.Group()
+    farGroup.add(meshAt(0, 0, 2000))
+    const culler = createTileCuller([nearGroup, farGroup])
     culler.update(cameraLookingPlusZ())
     expect(nearGroup.visible).toBe(true)
-    expect(behindGroup.visible).toBe(false)
+    expect(farGroup.visible).toBe(false)
   })
 
   it('uses an InstancedMesh instance spread, not the base geometry at the origin', () => {
@@ -154,11 +157,37 @@ describe('createTileCuller', () => {
       new THREE.MeshBasicMaterial(),
       1,
     )
-    const m = new THREE.Matrix4().makeTranslation(0, 0, -800) // behind camera, 800 m away
+    const m = new THREE.Matrix4().makeTranslation(0, 0, -800) // 800 m away
     mesh.setMatrixAt(0, m)
     mesh.instanceMatrix.needsUpdate = true
     const culler = createTileCuller([mesh])
     culler.update(cameraLookingPlusZ())
-    expect(mesh.visible).toBe(false)
+    expect(mesh.visible).toBe(true) // within cullDist: frustum culling is the renderer's job
+  })
+
+  it('distance-culls tracked edge overlays and respects the theme edgeOn flag', () => {
+    const lineAt = (z: number): THREE.LineSegments => {
+      const geom = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-1, 1, z),
+        new THREE.Vector3(1, 1, z),
+      ])
+      const line = new THREE.LineSegments(geom, new THREE.LineBasicMaterial())
+      line.userData.tileEdge = true
+      line.userData.edgeOn = true
+      return line
+    }
+    const nearEdge = lineAt(100)
+    const farEdge = lineAt(2000)
+    const culler = createTileCuller([])
+    culler.track([nearEdge, farEdge])
+
+    culler.update(cameraLookingPlusZ())
+    expect(nearEdge.visible).toBe(true)
+    expect(farEdge.visible).toBe(false)
+
+    // Theme turns neon off: even a near edge within cullDist is hidden.
+    nearEdge.userData.edgeOn = false
+    culler.update(cameraLookingPlusZ())
+    expect(nearEdge.visible).toBe(false)
   })
 })
