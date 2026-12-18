@@ -57,6 +57,29 @@ export interface PerfProbe {
 
 export const PERF_FRAMES = 180
 export const PERF_OUT_ID = 'perf-out'
+export const PERF_ERR_ID = 'perf-err'
+
+/** One-line message for a failed perf-mode city load (written to `#perf-err`). */
+export function describePerfLoadError(query: string, error: unknown): string {
+  const msg = error instanceof Error ? error.message : String(error)
+  return `load failed for "${query}": ${msg}`
+}
+
+/**
+ * Surface a perf-mode load failure to the harness. The app catches geocode /
+ * Overpass / demo errors internally (showing its own UI notice), so without
+ * this sentinel the headless harness would wait out its whole timeout.
+ */
+export function reportPerfError(message: string): void {
+  if (typeof document === 'undefined') return
+  let el = document.getElementById(PERF_ERR_ID)
+  if (!el) {
+    el = document.createElement('pre')
+    el.id = PERF_ERR_ID
+    document.body.appendChild(el)
+  }
+  el.textContent = message
+}
 
 /**
  * Summarise frame times. `avgMs` is the arithmetic mean, `fps` is `1000 / avgMs`

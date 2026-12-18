@@ -151,7 +151,7 @@ import { createTileCuller, type TileCuller } from '../world/tile'
 import { airspaceFor, type Airspace } from '../world/airBounds'
 import { createMistWall, type MistWall } from '../world/mistWall'
 import { BASE_RADIUS, extentFor, groundSegmentsFor, radiusFromProbe } from '../world/mapSize'
-import { createPerfProbe, parseFrameBudget, parseRadiusOverride } from './perfProbe'
+import { createPerfProbe, describePerfLoadError, parseFrameBudget, parseRadiusOverride, reportPerfError } from './perfProbe'
 import { SpatialGrid } from '../physics/grid'
 import { roofUnder } from '../physics/collide'
 import { hittable, pointInPolygon, resolveAgainstCircles, bounce, type Circle } from '../physics/collide'
@@ -1547,6 +1547,7 @@ async function loadCity(query: string): Promise<void> {
     }
   } catch (e) {
     if (loadAbort.signal.aborted) {
+      if (perfOn) reportPerfError(describePerfLoadError(query, new Error('aborted')))
       // The player cancelled. Don't flash an error — just clear the overlay and
       // leave them where they were: the start menu if nothing ever loaded, else
       // the map they were already driving (a cancelled in-game switch is a no-op).
@@ -1559,6 +1560,14 @@ async function loadCity(query: string): Promise<void> {
         replayControls.setVisible(true)
         enterPlay(m)
       }
+      return
+    }
+    // Perf measurement must fail fast and honestly on a bad/offline city — never
+    // silently fall back to the demo and report its numbers as that city's.
+    if (perfOn) {
+      reportPerfError(describePerfLoadError(query, e))
+      loading.error(t(e instanceof Error && e.message === 'city not found' ? 'error.cityNotFound' : 'error.loadFailed'))
+      errorDismiss = setTimeout(() => loading.hide(), 5000)
       return
     }
     // Nothing has ever loaded and this wasn't already the demo: fall back to the

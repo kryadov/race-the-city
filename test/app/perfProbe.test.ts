@@ -4,6 +4,8 @@ import {
   toReport,
   parseFrameBudget,
   parseRadiusOverride,
+  describePerfLoadError,
+  reportPerfError,
   createPerfProbe,
   PERF_FRAMES,
   type PerfSample,
@@ -93,6 +95,17 @@ describe('toReport', () => {
     expect(report.triangles).toBe(900)
     expect(report.geometries).toBe(7)
     expect(report.loadMs).toBe(1234)
+  })
+})
+
+describe('perf load-error sentinel helpers', () => {
+  it('describes a failed city load with the query and error message', () => {
+    expect(describePerfLoadError('Atlantis', new Error('city not found'))).toBe('load failed for "Atlantis": city not found')
+    expect(describePerfLoadError('Paris', 'Overpass error 429')).toBe('load failed for "Paris": Overpass error 429')
+  })
+
+  it('reportPerfError is safe without a DOM (Node test environment)', () => {
+    expect(() => reportPerfError('boom')).not.toThrow()
   })
 })
 

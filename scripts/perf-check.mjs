@@ -197,34 +197,43 @@ function openCdp(wsUrl) {
 
 async function run() {
   const deadline = Date.now() + CHROME_TIMEOUT_MS
-  const chrome = spawn(CHROME, [
-    '--headless=new',
-    `--user-data-dir=${profileDir}`,
-    '--remote-debugging-port=0',
-    '--remote-allow-origins=*',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-gpu',
-    '--enable-unsafe-swiftshader',
-    '--no-sandbox',
-    '--disable-background-timer-throttling',
-    '--disable-renderer-backgrounding',
-    '--disable-backgrounding-occluded-windows',
-    pageUrl,
-  ])
+  let chrome = null
   let chromeExited = false
-  chrome.once('exit', () => {
-    chromeExited = true
-  })
-  chrome.stderr.on('data', () => {}) // drain
-
+  let spawnError = null
   let cdp = null
   let exitCode = 1
   try {
+    chrome = spawn(CHROME, [
+      '--headless=new',
+      `--user-data-dir=${profileDir}`,
+      '--remote-debugging-port=0',
+      '--remote-allow-origins=*',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-gpu',
+      '--enable-unsafe-swiftshader',
+      '--no-sandbox',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
+      pageUrl,
+    ])
+    chrome.once('exit', () => {
+      chromeExited = true
+    })
+    // Spawn failures arrive as an async 'error' event; without a listener they
+    // would crash the process instead of reaching the finally cleanup below.
+    chrome.on('error', (e) => {
+      spawnError = e
+      chromeExited = true
+    })
+    chrome.stderr?.on('data', () => {}) // drain
+
     // Chrome writes the chosen debugging port into DevToolsActivePort.
     const portFile = join(profileDir, 'DevToolsActivePort')
     let port = 0
     while (Date.now() < deadline) {
+      if (spawnError) throw new Error(`could not start Chrome: ${spawnError.message}`)
       if (chromeExited) throw new Error('Chrome exited before DevTools became available')
       if (existsSync(portFile)) {
         const first = readFileSync(portFile, 'utf8').split(/\r?\n/)[0]
@@ -240,6 +249,8 @@ async function run() {
 
     let target = null
     while (Date.now() < deadline && !target) {
+      if (spawnError) throw new Error(`could not start Chrome: ${spawnError.message}`)
+      if (chromeExited) throw new Error('Chrome exited before a page target appeared')
       try {
         const res = await fetch(`http://127.0.0.1:${port}/json/list`)
         if (res.ok) {
@@ -264,6 +275,8 @@ async function run() {
 
     let reportText = ''
     while (Date.now() < deadline) {
+      if (spawnError) throw new Error(`could not start Chrome: ${spawnError.message}`)
+      if (chromeExited) throw new Error('Chrome exited before the probe finished')
       let value = ''
       try {
         const res = await cdp.send('Runtime.evaluate', { expression: EXPR, returnByValue: true })
@@ -275,7 +288,7 @@ async function run() {
         reportText = value.slice(4)
         break
       }
-      if (value.startsWith('ERR:')) throw new Error(`page error: ${decodeEntities(value.slice(4))}`)
+      if (value.startsWith('ERR:')) throw new Error(decodeEntities(value.slice(4)))
       await sleep(500)
     }
     if (!reportText) {
@@ -298,13 +311,13 @@ async function run() {
       /* ignore */
     }
     try {
-      chrome.kill()
+      chrome?.kill()
     } catch {
       /* ignore */
     }
     server.close()
     // Give Chrome a moment to exit so its profile files unlock, then remove.
-    for (let i = 0; i < 20 && !chromeExited; i++) await sleep(100)
+    for (let i = 0; i < 20 && chrome && !chromeExited; i++) await sleep(100)
     try {
       rmSync(profileDir, { recursive: true, force: true })
     } catch {
