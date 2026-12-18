@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   summarize,
   toReport,
+  parseFrameBudget,
   parseRadiusOverride,
   createPerfProbe,
   PERF_FRAMES,
@@ -48,6 +49,21 @@ describe('summarize', () => {
 
   it('does not divide by zero for zero-length frames', () => {
     expect(summarize(sample([0, 0])).fps).toBe(0)
+  })
+})
+
+describe('parseFrameBudget', () => {
+  it('accepts an integer budget in 10..1000', () => {
+    expect(parseFrameBudget('10')).toBe(10)
+    expect(parseFrameBudget('60')).toBe(60)
+    expect(parseFrameBudget('180')).toBe(180)
+    expect(parseFrameBudget('1000')).toBe(1000)
+  })
+
+  it('falls back to the default 180 frames for invalid or absent values', () => {
+    for (const raw of [null, undefined, '', '5', '1001', '1e2', '60ms', 'abc', '-20']) {
+      expect(parseFrameBudget(raw as string | null | undefined)).toBe(PERF_FRAMES)
+    }
   })
 })
 
@@ -100,5 +116,13 @@ describe('createPerfProbe', () => {
     expect(probe.done()).toBe(true)
     // Further frames are ignored after finishing (no runaway collection).
     expect(() => probe.frame(16)).not.toThrow()
+  })
+
+  it('honours a custom frame budget', () => {
+    const probe = createPerfProbe(true, 25)
+    for (let i = 0; i < 24; i++) probe.frame(16)
+    expect(probe.done()).toBe(false)
+    probe.frame(16)
+    expect(probe.done()).toBe(true)
   })
 })

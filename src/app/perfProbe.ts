@@ -3,9 +3,11 @@ import { BASE_RADIUS, DEFAULT_RADIUS, MAX_RADIUS } from '../world/mapSize'
 /**
  * Lightweight frame-time probe for measuring map sizes (`?perf=1`).
  *
- * It collects the wall-clock delta each frame passes to `frame()`, samples the
- * renderer's last-frame info, and once it has {@link PERF_FRAMES} frames writes
- * a compact JSON report into `<pre id="perf-out">` for the headless harness
+ * It collects the raw wall-clock interval each frame passes to `frame()` (the
+ * caller measures it with `performance.now()` between completed renders — never
+ * the clamped simulation dt), samples the renderer's last-frame info, and once
+ * it has {@link PERF_FRAMES} frames (or the optional budget) writes a compact
+ * JSON report into `<pre id="perf-out">` for the headless harness
  * (`scripts/perf-check.mjs`). When disabled every method is a no-op.
  */
 
@@ -41,7 +43,7 @@ export interface PerfRendererInfo {
 }
 
 export interface PerfProbe {
-  /** Record one running frame's wall-clock delta (ms). Auto-finishes at the frame budget. */
+  /** Record one running frame's raw wall-clock interval (ms, unclamped). Auto-finishes at the frame budget. */
   frame(dtMs: number): void
   /** Record city load time (ms) and the radius that was built. */
   markLoad(ms: number, radius: number): void
@@ -94,6 +96,18 @@ export function toReport(s: PerfSample): PerfReport {
 const ALLOWED_RADII = new Set([BASE_RADIUS, DEFAULT_RADIUS, MAX_RADIUS])
 
 /**
+ * Parse an optional `?frames=` measurement budget (10–1000 frames); absent or
+ * invalid values fall back to {@link PERF_FRAMES} (180).
+ */
+export function parseFrameBudget(raw: string | null | undefined): number {
+  if (raw === null || raw === undefined) return PERF_FRAMES
+  const text = raw.trim()
+  if (!/^\d+$/.test(text)) return PERF_FRAMES
+  const n = Number(text)
+  return n >= 10 && n <= 1000 ? n : PERF_FRAMES
+}
+
+/**
  * Parse a `?radius=` measurement override. Only the three map sizes are valid;
  * anything else (absent, empty, non-integer, other number) is ignored (`null`)
  * so a typo leaves the adaptive radius selection untouched.
@@ -106,7 +120,7 @@ export function parseRadiusOverride(raw: string | null | undefined): number | nu
   return ALLOWED_RADII.has(n) ? n : null
 }
 
-export function createPerfProbe(enabled: boolean): PerfProbe {
+export function createPerfProbe(enabled: boolean, frameBudget: number = PERF_FRAMES): PerfProbe {
   if (!enabled) {
     return {
       frame() {},
@@ -124,6 +138,7 @@ export function createPerfProbe(enabled: boolean): PerfProbe {
     loadMs: 0,
     radius: 0,
   }
+  const budget = Number.isFinite(frameBudget) && frameBudget >= 1 ? Math.floor(frameBudget) : PERF_FRAMES
   let written = false
   const finish = (): void => {
     if (written) return
@@ -142,7 +157,7 @@ export function createPerfProbe(enabled: boolean): PerfProbe {
       if (written) return
       if (!Number.isFinite(dtMs) || dtMs < 0) return
       sample.frames.push(dtMs)
-      if (sample.frames.length >= PERF_FRAMES) finish()
+      if (sample.frames.length >= budget) finish()
     },
     markLoad(ms: number, radius: number): void {
       sample.loadMs = ms

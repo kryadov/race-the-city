@@ -151,7 +151,7 @@ import { createTileCuller, type TileCuller } from '../world/tile'
 import { airspaceFor, type Airspace } from '../world/airBounds'
 import { createMistWall, type MistWall } from '../world/mistWall'
 import { BASE_RADIUS, extentFor, groundSegmentsFor, radiusFromProbe } from '../world/mapSize'
-import { createPerfProbe, parseRadiusOverride } from './perfProbe'
+import { createPerfProbe, parseFrameBudget, parseRadiusOverride } from './perfProbe'
 import { SpatialGrid } from '../physics/grid'
 import { roofUnder } from '../physics/collide'
 import { hittable, pointInPolygon, resolveAgainstCircles, bounce, type Circle } from '../physics/collide'
@@ -204,10 +204,17 @@ let groundSegments = groundSegmentsFor(BASE_RADIUS)
 const sunScratch = new THREE.Vector3()
 // Measurement hooks (`?perf=1`): a no-op probe unless the flag is set. `?radius=`
 // forces one of the three map sizes for measurement, skipping the adaptive ring
-// probe and the remembered radius (invalid values are ignored).
+// probe and the remembered radius (invalid values are ignored). `?frames=` sets
+// the measurement budget (default 180).
 const searchParams = new URLSearchParams(location.search)
-const perf = createPerfProbe(searchParams.get('perf') === '1')
+const perfOn = searchParams.get('perf') === '1'
+const perf = createPerfProbe(perfOn, parseFrameBudget(searchParams.get('frames')))
 const radiusOverride = parseRadiusOverride(searchParams.get('radius'))
+// Timestamp of the previous completed perf frame (ms from performance.now()),
+// seeded when the city becomes playable. Frame time is the RAW interval between
+// successive rendered frames — not startLoop's simulation dt, which is clamped
+// to 50 ms for physics stability.
+let perfLastFrameAt = 0
 
 const app = document.getElementById('app')!
 const ui = document.getElementById('ui')!
@@ -1071,6 +1078,7 @@ async function loadCity(query: string): Promise<void> {
     // Load time covers everything from loadCity start through build + warm-up
     // render, i.e. until the first playable city frame can run.
     perf.markLoad(performance.now() - loadStarted, radius)
+    perfLastFrameAt = performance.now() // first frame interval starts once playable
     menu.revealCity() // a city is on the canvas now — fade the animated boot backdrop
 
     // A Play / Random / city-search click asked to play THIS city: now that the
@@ -1089,7 +1097,10 @@ async function loadCity(query: string): Promise<void> {
         // weather and the pickups all freeze together, and the scene keeps
         // drawing. The engine is silenced outright, since a zero step would
         // otherwise leave its idle timer — and its drone — exactly where it was.
-        const dt = pause.paused() ? 0 : wallDt
+        // Perf measurement also holds the sim at the start pose so every radius
+        // renders the exact same view (still drawing every frame — only the
+        // simulation step is zero), making frame-time comparisons like-for-like.
+        const dt = pause.paused() || perfOn ? 0 : wallDt
         // The attract backdrop always drives a ground car, even when an aircraft
         // is recorded as the menu pick for the next Play.
         const activeVehicle: VehicleType = activeVehicleNow()
@@ -1523,9 +1534,15 @@ async function loadCity(query: string): Promise<void> {
         roadLabels.update(stage.camera, car.x, car.z)
         tileCuller?.update(stage.camera)
         stage.renderer.render(stage.scene, stage.camera)
-        perf.sampleInfo(stage.renderer)
-        perf.frame(wallDt * 1000) // loop's wall-clock delta (clamped to 50 ms in startLoop)
-        if (perf.done()) stopLoop?.() // measurement complete: stop drawing so headless runs settle
+        if (perfOn) {
+          perf.sampleInfo(stage.renderer)
+          // Real end-to-end frame interval, unclamped (performance.now between
+          // completed renders incl. rAF wait + render), NOT the simulation dt.
+          const frameNow = performance.now()
+          perf.frame(frameNow - perfLastFrameAt)
+          perfLastFrameAt = frameNow
+          if (perf.done()) stopLoop?.() // measurement complete: stop drawing
+        }
       })
     }
   } catch (e) {

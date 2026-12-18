@@ -1,29 +1,40 @@
 /**
- * Measure map-size frame cost in headless Chrome.
+ * Measure map-size frame cost in headless Chrome — REAL time, no virtual-time fast-forward.
  *
- * Loads the built app with `?perf=1&radius=<radius>&city=<city>`, waits for the
- * probe to write `<pre id="perf-out">` after its frame budget, and prints one
- * table row: radius | avgMs | p95Ms | fps | calls | triangles | loadMs.
+ * Loads the built app with `?perf=1&radius=<radius>&city=<city>&frames=<frames>`,
+ * drives Chrome over the DevTools Protocol, waits for the probe to write
+ * `<pre id="perf-out">` after its frame budget, and prints one table row:
+ *   radius | avgMs | p95Ms | fps | calls | triangles | loadMs
  *
  * Usage (after `npm run build`):
- *   node scripts/perf-check.mjs [city|demo] [radius]
+ *   node scripts/perf-check.mjs [city|demo] [radius] [frames]
  *
  * Defaults: demo (the bundled offline Paris asset — no live Overpass/terrain
- * network needed) and radius 1500. Radius must be 1000, 1500 or 2000.
+ * network needed), radius 1500, frames 180. Radius must be 1000, 1500 or 2000.
  * Passing a real city name (e.g. "Paris") uses the live geocoder/Overpass and
- * needs network access.
+ * terrain services and needs network access; allow a longer wait for it:
+ *   PERF_TIMEOUT_MS=600000 node scripts/perf-check.mjs "Paris" 1500 60
+ *
+ * avgMs/p95Ms are the real wall-clock intervals between completed rendered
+ * frames (`performance.now()`, unclamped — NOT the simulation dt). Headless
+ * Chrome renders via SwiftShader, so absolute ms are CPU/software-render times,
+ * useful for comparing radii on the same machine, not a desktop GPU frame rate.
+ *
+ * Each run uses a throwaway `--user-data-dir` so it never shares a running
+ * desktop Chrome profile or its cached radius/OSM state.
  */
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 
 const DIST = 'dist'
 const PORT = 4320
-const VIRTUAL_TIME_BUDGET_MS = 12000
-const CHROME_TIMEOUT_MS = 150000
+const DEFAULT_FRAMES = 180
+const DEFAULT_TIMEOUT_MS = 6 * 60 * 1000
+const CHROME_TIMEOUT_MS = Number(process.env.PERF_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS
 const DEMO_CITY = '—demo—'
 const VALID_RADII = new Set([1000, 1500, 2000])
 
@@ -46,9 +57,15 @@ const TYPES = {
 
 const cityArg = process.argv[2] ?? 'demo'
 const radiusArg = process.argv[3] ?? '1500'
+const framesArg = process.argv[4] ?? String(DEFAULT_FRAMES)
 const radius = Number(radiusArg)
 if (!VALID_RADII.has(radius) || !/^\d+$/.test(radiusArg)) {
   console.error(`perf-check: radius must be 1000, 1500 or 2000 (got "${radiusArg}")`)
+  process.exit(1)
+}
+const frames = Number(framesArg)
+if (!/^\d+$/.test(framesArg) || !(frames >= 10 && frames <= 1000)) {
+  console.error(`perf-check: frames must be an integer 10..1000 (got "${framesArg}")`)
   process.exit(1)
 }
 
@@ -69,8 +86,8 @@ if (isDemo && !existsSync(join(DIST, 'demo', 'paris.json'))) {
   process.exit(1)
 }
 
-// Same minimal shell as boot-check (no CSS animations to stall virtual time).
-// Errors are surfaced in the DOM so a failed boot is reportable from --dump-dom.
+// Minimal shell (no CSS animations); errors are surfaced in the DOM so a failed
+// boot is reportable over CDP.
 const PAGE = `<!doctype html><html><body>
 <div id="app"></div><div id="ui"></div>
 <script>
@@ -116,70 +133,192 @@ if (!CHROME) {
   process.exit(1)
 }
 
-const pageUrl = `http://localhost:${PORT}/perf.html?city=${encodeURIComponent(city)}&perf=1&radius=${radius}`
-
-// A throwaway profile keeps the run isolated from any desktop Chrome that may
-// already be running with the default profile (and from cached prefs/radius).
+const pageUrl = `http://localhost:${PORT}/perf.html?city=${encodeURIComponent(city)}&perf=1&radius=${radius}&frames=${frames}`
 const profileDir = mkdtempSync(join(tmpdir(), 'rtc-perf-'))
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-server.listen(PORT, () => {
-  const chrome = spawn(CHROME, [
-    '--headless=new',
-    `--user-data-dir=${profileDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-gpu',
-    '--enable-unsafe-swiftshader',
-    '--no-sandbox',
-    `--virtual-time-budget=${VIRTUAL_TIME_BUDGET_MS}`,
-    '--dump-dom',
-    pageUrl,
-  ])
-  let dom = ''
-  chrome.stdout.on('data', (d) => (dom += d))
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    chrome.kill()
-  }, CHROME_TIMEOUT_MS)
-  chrome.on('close', () => {
-    clearTimeout(timer)
-    server.close()
-    try {
-      rmSync(profileDir, { recursive: true, force: true })
-    } catch {
-      /* Chrome may still hold a lock for a moment on Windows — best effort */
-    }
-    if (timedOut) {
-      console.error(`perf-check: Chrome did not finish within ${CHROME_TIMEOUT_MS / 1000}s`)
-      process.exit(1)
-    }
-    const out = /<pre[^>]*id="perf-out"[^>]*>([\s\S]*?)<\/pre>/.exec(dom)?.[1]
-    if (!out) {
-      const err = /<pre[^>]*id="perf-err"[^>]*>([\s\S]*?)<\/pre>/.exec(dom)?.[1]
-      console.error('perf-check: FAILED — no #perf-out in dumped DOM' + (err ? `: ${decodeEntities(err)}` : ' (the app never finished or the probe never ran)'))
-      process.exit(1)
-    }
-    let report
-    try {
-      report = JSON.parse(decodeEntities(out))
-    } catch (e) {
-      console.error('perf-check: FAILED — could not parse #perf-out JSON:', e instanceof Error ? e.message : e)
-      process.exit(1)
-    }
-    console.log('radius | avgMs | p95Ms | fps | calls | triangles | loadMs')
-    console.log(
-      `${report.radius} | ${report.avgMs.toFixed(2)} | ${report.p95Ms.toFixed(2)} | ${report.fps.toFixed(1)} | ${report.calls} | ${report.triangles} | ${Math.round(report.loadMs)}`,
-    )
-    process.exit(0)
-  })
-})
-
-function decodeEntities(text) {
-  return text
+const decodeEntities = (text) =>
+  text
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, '&')
+
+function openCdp(wsUrl) {
+  return new Promise((resolve, reject) => {
+    let ws
+    try {
+      ws = new WebSocket(wsUrl)
+    } catch (e) {
+      return reject(e instanceof Error ? e : new Error(String(e)))
+    }
+    const pending = new Map()
+    let nextId = 0
+    ws.addEventListener('error', () => reject(new Error('CDP WebSocket connection failed')))
+    ws.addEventListener('close', () => {
+      for (const { reject: rej } of pending.values()) rej(new Error('CDP connection closed'))
+      pending.clear()
+    })
+    ws.addEventListener('message', (ev) => {
+      let msg
+      try {
+        msg = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString('utf8'))
+      } catch {
+        return
+      }
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve: res, reject: rej } = pending.get(msg.id)
+        pending.delete(msg.id)
+        if (msg.error) rej(new Error(msg.error.message || 'CDP error'))
+        else res(msg.result)
+      }
+    })
+    ws.addEventListener('open', () => {
+      resolve({
+        send(method, params = {}) {
+          return new Promise((res, rej) => {
+            const id = ++nextId
+            pending.set(id, { resolve: res, reject: rej })
+            ws.send(JSON.stringify({ id, method, params }))
+          })
+        },
+        close() {
+          try {
+            ws.close()
+          } catch {
+            /* ignore */
+          }
+        },
+      })
+    })
+  })
 }
+
+async function run() {
+  const deadline = Date.now() + CHROME_TIMEOUT_MS
+  const chrome = spawn(CHROME, [
+    '--headless=new',
+    `--user-data-dir=${profileDir}`,
+    '--remote-debugging-port=0',
+    '--remote-allow-origins=*',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-gpu',
+    '--enable-unsafe-swiftshader',
+    '--no-sandbox',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
+    pageUrl,
+  ])
+  let chromeExited = false
+  chrome.once('exit', () => {
+    chromeExited = true
+  })
+  chrome.stderr.on('data', () => {}) // drain
+
+  let cdp = null
+  let exitCode = 1
+  try {
+    // Chrome writes the chosen debugging port into DevToolsActivePort.
+    const portFile = join(profileDir, 'DevToolsActivePort')
+    let port = 0
+    while (Date.now() < deadline) {
+      if (chromeExited) throw new Error('Chrome exited before DevTools became available')
+      if (existsSync(portFile)) {
+        const first = readFileSync(portFile, 'utf8').split(/\r?\n/)[0]
+        const p = Number(first)
+        if (p > 0) {
+          port = p
+          break
+        }
+      }
+      await sleep(100)
+    }
+    if (!port) throw new Error('timed out waiting for Chrome DevTools port')
+
+    let target = null
+    while (Date.now() < deadline && !target) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/json/list`)
+        if (res.ok) {
+          const list = await res.json()
+          target = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl) ?? null
+        }
+      } catch {
+        /* DevTools endpoint not up yet */
+      }
+      if (!target) await sleep(200)
+    }
+    if (!target) throw new Error('timed out waiting for a Chrome page target')
+
+    cdp = await openCdp(target.webSocketDebuggerUrl)
+    const EXPR = `(() => {
+      var o = document.getElementById('perf-out')
+      if (o && o.textContent) return 'OUT:' + o.textContent
+      var e = document.getElementById('perf-err')
+      if (e && e.textContent) return 'ERR:' + e.textContent
+      return ''
+    })()`
+
+    let reportText = ''
+    while (Date.now() < deadline) {
+      let value = ''
+      try {
+        const res = await cdp.send('Runtime.evaluate', { expression: EXPR, returnByValue: true })
+        value = res?.result?.value ?? ''
+      } catch {
+        /* page may still be navigating */
+      }
+      if (value.startsWith('OUT:')) {
+        reportText = value.slice(4)
+        break
+      }
+      if (value.startsWith('ERR:')) throw new Error(`page error: ${decodeEntities(value.slice(4))}`)
+      await sleep(500)
+    }
+    if (!reportText) {
+      throw new Error(
+        `no #perf-out after ${Math.round(CHROME_TIMEOUT_MS / 1000)}s (load/fetch may still be pending, or frames are slow — try PERF_TIMEOUT_MS=... or fewer frames)`,
+      )
+    }
+    const report = JSON.parse(decodeEntities(reportText))
+    console.log('radius | avgMs | p95Ms | fps | calls | triangles | loadMs')
+    console.log(
+      `${report.radius} | ${report.avgMs.toFixed(2)} | ${report.p95Ms.toFixed(2)} | ${report.fps.toFixed(1)} | ${report.calls} | ${report.triangles} | ${Math.round(report.loadMs)}`,
+    )
+    exitCode = 0
+  } catch (e) {
+    console.error('perf-check: FAILED —', e instanceof Error ? e.message : e)
+  } finally {
+    try {
+      cdp?.close()
+    } catch {
+      /* ignore */
+    }
+    try {
+      chrome.kill()
+    } catch {
+      /* ignore */
+    }
+    server.close()
+    // Give Chrome a moment to exit so its profile files unlock, then remove.
+    for (let i = 0; i < 20 && !chromeExited; i++) await sleep(100)
+    try {
+      rmSync(profileDir, { recursive: true, force: true })
+    } catch {
+      /* best effort on Windows */
+    }
+    process.exit(exitCode)
+  }
+}
+
+server.on('error', (e) => {
+  console.error('perf-check: FAILED —', e instanceof Error ? e.message : e)
+  process.exit(1)
+})
+
+server.listen(PORT, () => {
+  void run()
+})
