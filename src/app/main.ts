@@ -151,6 +151,7 @@ import { createTileCuller, type TileCuller } from '../world/tile'
 import { airspaceFor, type Airspace } from '../world/airBounds'
 import { createMistWall, type MistWall } from '../world/mistWall'
 import { BASE_RADIUS, extentFor, groundSegmentsFor, radiusFromProbe } from '../world/mapSize'
+import { createPerfProbe, parseRadiusOverride } from './perfProbe'
 import { SpatialGrid } from '../physics/grid'
 import { roofUnder } from '../physics/collide'
 import { hittable, pointInPolygon, resolveAgainstCircles, bounce, type Circle } from '../physics/collide'
@@ -201,6 +202,12 @@ let bounds = rectBounds(worldExtent.edgeSoft, worldExtent.edgeHard)
 // is the surface on screen — keep the two together or the car sinks again.
 let groundSegments = groundSegmentsFor(BASE_RADIUS)
 const sunScratch = new THREE.Vector3()
+// Measurement hooks (`?perf=1`): a no-op probe unless the flag is set. `?radius=`
+// forces one of the three map sizes for measurement, skipping the adaptive ring
+// probe and the remembered radius (invalid values are ignored).
+const searchParams = new URLSearchParams(location.search)
+const perf = createPerfProbe(searchParams.get('perf') === '1')
+const radiusOverride = parseRadiusOverride(searchParams.get('radius'))
 
 const app = document.getElementById('app')!
 const ui = document.getElementById('ui')!
@@ -569,6 +576,9 @@ async function loadCity(query: string): Promise<void> {
     return
   }
   loading_ = true
+  // For the perf probe: from the start of this load to the first playable city
+  // frame (after build + warm-up render), marked below.
+  const loadStarted = performance.now()
   const gen = ++cityGeneration // this load's id, to spot a stale live-weather result later
   // Only the Continue button restores the saved session: an attract backdrop
   // load (or a Play/city pick) must not overwrite the player's menu choice or
@@ -632,7 +642,10 @@ async function loadCity(query: string): Promise<void> {
     // the baseline 1 km radius, so a city cached under the original 1 km bbox
     // still loads offline. Only a successful probe choice is remembered.
     let radius = BASE_RADIUS
-    if (!isDemo) {
+    if (radiusOverride !== null) {
+      // Forced measurement radius: no adaptive probe, no radius cache.
+      radius = radiusOverride
+    } else if (!isDemo) {
       const cachedRadius = readCachedRadius(center)
       if (cachedRadius !== null) {
         radius = cachedRadius
@@ -1055,6 +1068,9 @@ async function loadCity(query: string): Promise<void> {
     stage.renderer.compile(stage.scene, stage.camera)
     stage.renderer.render(stage.scene, stage.camera)
     loading.hide()
+    // Load time covers everything from loadCity start through build + warm-up
+    // render, i.e. until the first playable city frame can run.
+    perf.markLoad(performance.now() - loadStarted, radius)
     menu.revealCity() // a city is on the canvas now — fade the animated boot backdrop
 
     // A Play / Random / city-search click asked to play THIS city: now that the
@@ -1507,6 +1523,9 @@ async function loadCity(query: string): Promise<void> {
         roadLabels.update(stage.camera, car.x, car.z)
         tileCuller?.update(stage.camera)
         stage.renderer.render(stage.scene, stage.camera)
+        perf.sampleInfo(stage.renderer)
+        perf.frame(wallDt * 1000) // loop's wall-clock delta (clamped to 50 ms in startLoop)
+        if (perf.done()) stopLoop?.() // measurement complete: stop drawing so headless runs settle
       })
     }
   } catch (e) {
