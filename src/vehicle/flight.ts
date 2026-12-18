@@ -15,6 +15,8 @@ export const PLANE_DESCENT_RATE = 18
 export const PLANE_LAND_MAX_VY = 12
 /** Maximum visual bank (radians) at full steer. */
 export const PLANE_BANK_MAX = 0.45
+/** Exponential ease rate (1/s) for the plane's visual bank toward its target. */
+export const PLANE_BANK_EASE = 5
 /** Helicopter climb rate at full lift, m/s. */
 export const HELI_CLIMB_RATE = 12
 /** Helicopter descent rate at full descent input, m/s. */
@@ -416,7 +418,9 @@ function stepPlane(
       : clamp(lift * PLANE_PITCH_GAIN, -PLANE_PITCH_MAX, PLANE_PITCH_MAX)
     : 0
   tumble += (pitchTarget - tumble) * (1 - Math.exp(-PLANE_PITCH_EASE * dt))
-  const bank = input.steer * PLANE_BANK_MAX * Math.min(1, spd / PLANE_BANK_SPEED_REF)
+  const bankTarget = input.steer * PLANE_BANK_MAX * Math.min(1, spd / PLANE_BANK_SPEED_REF)
+  const prevBank = car.bank ?? 0
+  const bank = prevBank + (bankTarget - prevBank) * (1 - Math.exp(-PLANE_BANK_EASE * dt))
 
   return {
     x: moved.x,

@@ -7,6 +7,7 @@ import {
   PLANE_DESCENT_RATE,
   PLANE_LAND_MAX_VY,
   PLANE_BANK_MAX,
+  PLANE_BANK_EASE,
   HELI_CLIMB_RATE,
   HELI_DESCENT_RATE,
   HELI_LAND_MAX_VY,
@@ -45,6 +46,7 @@ describe('flight constants', () => {
     expect(PLANE_DESCENT_RATE).toBe(18)
     expect(PLANE_LAND_MAX_VY).toBe(12)
     expect(PLANE_BANK_MAX).toBe(0.45)
+    expect(PLANE_BANK_EASE).toBe(5)
     expect(HELI_CLIMB_RATE).toBe(12)
     expect(HELI_DESCENT_RATE).toBe(12)
     expect(HELI_LAND_MAX_VY).toBe(14)
@@ -210,6 +212,68 @@ describe('stepFlight — plane', () => {
     c = stepFlight(c, { ...noInput, steer: 1, throttle: 1 }, 0.2, grid, flat, VEHICLES.plane, 'plane', air)
     expect(c.heading).toBeGreaterThan(0)
     expect(c.bank).toBeGreaterThan(0)
+  })
+
+  it('plane bank eases toward the target instead of snapping in one frame', () => {
+    const c = { ...createCar(), y: 100, vx: 45, vz: 0 }
+    const out = stepFlight(c, { ...noInput, steer: 1, throttle: 1 }, 0.016, grid, flat, VEHICLES.plane, 'plane', air)
+    expect(out.bank).toBeGreaterThan(0)
+    expect(out.bank!).toBeLessThan(PLANE_BANK_MAX * 0.2)
+  })
+
+  it('holding steer converges the bank toward the target without exceeding the max', () => {
+    let c = { ...createCar(), y: 100, vx: 45, vz: 0 }
+    let prev = 0
+    for (let i = 0; i < 120; i++) {
+      c = stepFlight(c, { ...noInput, steer: 1, throttle: 1 }, 1 / 60, grid, flat, VEHICLES.plane, 'plane', air)
+      expect(c.bank!).toBeGreaterThanOrEqual(prev - 1e-9)
+      expect(c.bank!).toBeLessThanOrEqual(PLANE_BANK_MAX + 1e-9)
+      prev = c.bank!
+    }
+    const spd = Math.hypot(c.vx, c.vz)
+    const target = PLANE_BANK_MAX * Math.min(1, spd / 40)
+    expect(c.bank).toBeCloseTo(target, 2)
+    expect(c.bank).toBeGreaterThan(PLANE_BANK_MAX * 0.5)
+  })
+
+  it('releasing steer eases the bank back toward zero smoothly', () => {
+    let c = { ...createCar(), y: 100, vx: 45, vz: 0 }
+    for (let i = 0; i < 120; i++) {
+      c = stepFlight(c, { ...noInput, steer: 1, throttle: 1 }, 1 / 60, grid, flat, VEHICLES.plane, 'plane', air)
+    }
+    const held = c.bank!
+    expect(held).toBeGreaterThan(PLANE_BANK_MAX * 0.5)
+
+    // One small frame after release: still banked, but visibly easing down.
+    c = stepFlight(c, { ...noInput, throttle: 1 }, 0.016, grid, flat, VEHICLES.plane, 'plane', air)
+    expect(c.bank!).toBeGreaterThan(0)
+    expect(c.bank!).toBeLessThan(held)
+
+    // Subsequent frames keep decreasing toward zero, never snapping negative.
+    let prev = c.bank!
+    for (let i = 0; i < 180; i++) {
+      c = stepFlight(c, { ...noInput, throttle: 1 }, 1 / 60, grid, flat, VEHICLES.plane, 'plane', air)
+      expect(c.bank!).toBeGreaterThan(0)
+      expect(c.bank!).toBeLessThanOrEqual(prev + 1e-9)
+      prev = c.bank!
+    }
+    expect(c.bank!).toBeLessThan(0.001)
+  })
+
+  it('grounded taxi bank eases back to zero after releasing steer', () => {
+    let c = { ...createCar(), y: 0, vx: 20, vz: 0 }
+    for (let i = 0; i < 60; i++) {
+      c = stepFlight(c, { ...noInput, steer: 1, throttle: 1 }, 1 / 60, grid, flat, VEHICLES.plane, 'plane', air)
+    }
+    expect(c.bank!).toBeGreaterThan(0.05)
+    const held = c.bank!
+    c = stepFlight({ ...c, bank: held }, { ...noInput, throttle: 1 }, 0.016, grid, flat, VEHICLES.plane, 'plane', air)
+    expect(c.bank!).toBeGreaterThan(0)
+    expect(c.bank!).toBeLessThan(held)
+    for (let i = 0; i < 180; i++) {
+      c = stepFlight(c, { ...noInput, throttle: 1 }, 1 / 60, grid, flat, VEHICLES.plane, 'plane', air)
+    }
+    expect(c.bank!).toBeLessThan(0.001)
   })
 
   it('plane lands when descending gently and stays inside the ceiling/edge', () => {
