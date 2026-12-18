@@ -2,14 +2,15 @@ import * as THREE from 'three'
 import type { Road, RoadKind, Vec2 } from '../geo/types'
 import type { ElevationProvider } from '../terrain/provider'
 import { createPickups, type Pickups } from './pickups'
+import { BASE_RADIUS } from '../world/mapSize'
 
 export { NEAR_MIN, NEAR_MAX, FAR, APART, APART_MIN } from './pickups'
 
 /**
- * The world is a ±RADIUS square around the car (see main.ts). A corridor spot
- * laid past that edge floats off the ground, so we never place one out there.
+ * The world is a ±radius square around the car (the city's radius, see main.ts;
+ * the baseline default keeps 1 km behaviour). A corridor spot laid past that
+ * edge floats off the ground, so we never place one out there.
  */
-const RADIUS = 1000
 
 /**
  * Which tiers count as a through-road worth a nitro corridor. These are the
@@ -32,7 +33,7 @@ export const CORRIDOR_SPACING = 110
 export const CORRIDOR_STRAIGHT = 0.94
 /**
  * The shortest run, end to end, that earns a corridor. A large fraction of the
- * 2·RADIUS-wide map — a chain shorter than this is a side street, not a highway
+ * 2·radius-wide map — a chain shorter than this is a side street, not a highway
  * you fly across.
  */
 export const CORRIDOR_MIN_SPAN = 700
@@ -113,7 +114,7 @@ function spaced(pts: Vec2[]): Vec2[] {
  * range: drive one and you can boost the whole way across the map. Deterministic —
  * no randomness — and kept inside the ±radius square.
  */
-export function corridorSpots(roads: Road[], radius: number = RADIUS): Vec2[] {
+export function corridorSpots(roads: Road[], radius: number = BASE_RADIUS): Vec2[] {
   const chain: Vec2[] = []
   for (const r of roads) {
     if (!CORRIDOR_KINDS.includes(r.kind)) continue
@@ -197,7 +198,14 @@ function bottleMesh(type: NitroType): THREE.Group {
  * find becomes a corridor you can boost the whole way across.
  */
 export interface Nitro extends Pickups<NitroType> {
-  setSpots(spots: Vec2[], provider: ElevationProvider, carX?: number, carZ?: number, roads?: Road[]): void
+  setSpots(
+    spots: Vec2[],
+    provider: ElevationProvider,
+    carX?: number,
+    carZ?: number,
+    roads?: Road[],
+    radius?: number,
+  ): void
 }
 
 /** Build the nitro field — a spread of colour-coded bottles, each reporting its own boost. */
@@ -205,8 +213,8 @@ export function createNitro(scene: THREE.Scene): Nitro {
   const base = createPickups<NitroType>(scene, (i) => bottleMesh(nitroTypeFor(i)), undefined, nitroTypeFor)
   return {
     ...base,
-    setSpots(spots, provider, carX = 0, carZ = 0, roads) {
-      const merged = roads ? withCorridor(spots, corridorSpots(roads)) : spots
+    setSpots(spots, provider, carX = 0, carZ = 0, roads, radius = BASE_RADIUS) {
+      const merged = roads ? withCorridor(spots, corridorSpots(roads, radius)) : spots
       base.setSpots(merged, provider, carX, carZ)
     },
   }

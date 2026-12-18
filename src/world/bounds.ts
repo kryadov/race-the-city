@@ -40,7 +40,7 @@ export interface Movable {
  * A circular boundary centred on the origin: soft braking begins at `soft`
  * metres out, the hard backstop sits at `hard`. Requires `soft < hard`.
  *
- * NB the world is built from a ±RADIUS *square* bbox, so a circle leaves the
+ * NB the world is built from a ±world-radius *square* bbox, so a circle leaves the
  * corner buildings outside it — `rectBounds` is what the game uses. Kept for
  * a genuinely round world (an island) and for the tests.
  */

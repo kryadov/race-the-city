@@ -245,4 +245,31 @@ describe('nitro corridors', () => {
     n.setSpots(citySpots(), flat, 0, 0, roads)
     expect(bottles(scene).filter((b) => b.visible).length).toBeGreaterThan(0)
   })
+
+  it('extends the corridor across a wider map when given its radius', () => {
+    const road = straightRoad(-1500, 1500, 10, 'motorway')
+    const base = corridorSpots([road])
+    const wide = corridorSpots([road], 2000)
+    expect(base.length).toBeGreaterThan(0)
+    for (const p of base) expect(Math.abs(p.x)).toBeLessThanOrEqual(1000)
+    // A 2 km world keeps bottles on the arterial out past the old 1 km rim.
+    expect(wide.some((p) => Math.abs(p.x) > 1000)).toBe(true)
+    for (const p of wide) expect(Math.abs(p.x)).toBeLessThanOrEqual(2000)
+  })
+
+  it('passes the map radius through to the nitro corridor', () => {
+    const road = straightRoad(-1800, 1800, 10, 'primary')
+    // Car parked 1.4 km out on the arterial: only a 2 km corridor has spots in
+    // the near ring around it.
+    const narrowScene = new THREE.Scene()
+    createNitro(narrowScene).setSpots([], flat, 1400, 0, [road])
+    for (const b of bottles(narrowScene).filter((o) => o.visible)) {
+      expect(Math.abs(b.position.x)).toBeLessThanOrEqual(1000)
+    }
+    const wideScene = new THREE.Scene()
+    createNitro(wideScene).setSpots([], flat, 1400, 0, [road], 2000)
+    const wideVisible = bottles(wideScene).filter((o) => o.visible)
+    expect(wideVisible.length).toBeGreaterThan(0)
+    for (const b of wideVisible) expect(b.position.x).toBeGreaterThan(1000)
+  })
 })

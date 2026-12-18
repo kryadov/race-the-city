@@ -67,7 +67,7 @@ export function formatLap(seconds: number): string {
  * lap of them would be a formality rather than a drive.
  */
 export function pickCourse(roads: Road[], start: Vec2, count = COUNT, rand: () => number = Math.random, bound = Infinity): Vec2[] {
-  // Only vertices you can actually drive to: some OSM roads run past the ±RADIUS
+  // Only vertices you can actually drive to: some OSM roads run past the ±world-radius
   // ground, and a gate out there is a checkpoint you can never reach (you brake at
   // the world edge well before it). `bound` is a drivable half-extent, inside that edge.
   const spots = roads

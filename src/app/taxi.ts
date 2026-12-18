@@ -196,7 +196,7 @@ export function createTaxi(scene: THREE.Scene, rand: () => number = Math.random)
     },
     reset(roads, prov, car, bound = Infinity) {
       provider = prov
-      // On-map spots only: some OSM roads run past the ±RADIUS ground, and a fare
+      // On-map spots only: some OSM roads run past the ±world-radius ground, and a fare
       // out there is a pickup you can never reach (you brake at the world edge first).
       // `bound` is a drivable half-extent, kept inside that edge.
       spots = roads

@@ -4,6 +4,7 @@ import type { ElevationProvider } from '../terrain/provider'
 import { roomAt } from './area'
 import { pointInPolygon } from '../physics/collide'
 import { tileBucket } from './tile'
+import { BASE_RADIUS } from './mapSize'
 
 const WATER_OFFSET = 0.2 // sit just above the terrain basin
 /**
@@ -78,8 +79,6 @@ const RAIL_POST_SPACING = 4
 const RAIL_MIN_PERIMETER = 120
 const RAIL_MAX_POSTS = 240
 
-/** Half the map, in metres — RADIUS in `main.ts`, and all the ground there is. */
-const MAP_HALF = 1000
 /** How finely to sample a water body's bed. */
 const PROBE_STEP = 40
 /**
@@ -106,12 +105,18 @@ const BED_QUANTILE = 0.15
  * the ground for the whole city, and any boat on it sailed over the grass.
  *
  * So: sample the bed inside the outline and inside the map, and take a low
- * quantile of what is actually there.
+ * quantile of what is actually there. `mapHalf` is the world's half-size (the
+ * radius main.ts builds the ground with), so a 1.5/2 km city samples the whole
+ * map and not just the baseline central 1 km.
  */
-export function waterLevel(ring: Vec2[], provider: ElevationProvider): number {
+export function waterLevel(
+  ring: Vec2[],
+  provider: ElevationProvider,
+  mapHalf: number = BASE_RADIUS,
+): number {
   const bed: number[] = []
-  for (let x = -MAP_HALF; x <= MAP_HALF; x += PROBE_STEP) {
-    for (let z = -MAP_HALF; z <= MAP_HALF; z += PROBE_STEP) {
+  for (let x = -mapHalf; x <= mapHalf; x += PROBE_STEP) {
+    for (let z = -mapHalf; z <= mapHalf; z += PROBE_STEP) {
       if (roomAt(ring, x, z) > 0) bed.push(provider.heightAt(x, z))
     }
   }
@@ -239,7 +244,12 @@ function centroid(ring: Vec2[]): Vec2 {
  * body contains it, so the island's ground shows through instead of being painted
  * over. A hole not inside any body is simply ignored.
  */
-export function buildWater(water: Vec2[][], provider: ElevationProvider, holes: Vec2[][] = []): THREE.Object3D {
+export function buildWater(
+  water: Vec2[][],
+  provider: ElevationProvider,
+  holes: Vec2[][] = [],
+  mapHalf: number = BASE_RADIUS,
+): THREE.Object3D {
   const group = new THREE.Group()
   const mat = new THREE.MeshStandardMaterial({
     color: 0x2f6db0,
@@ -264,7 +274,7 @@ export function buildWater(water: Vec2[][], provider: ElevationProvider, holes: 
 
   for (const ring of water) {
     if (ring.length < 3) continue
-    const level = waterLevel(ring, provider)
+    const level = waterLevel(ring, provider, mapHalf)
 
     const shape = new THREE.Shape()
     shape.moveTo(ring[0].x, ring[0].z)
@@ -437,6 +447,7 @@ export function waterBarriers(
   water: Vec2[][],
   provider: ElevationProvider,
   roads: Road[] = [],
+  mapHalf: number = BASE_RADIUS,
 ): { footprints: Vec2[][]; tops: number[] } {
   // Every drivable road segment, once — a shore edge that any of these cross is a
   // crossing (bridge/ramp) and gets no wall. Bounded by its own bbox for a cheap
@@ -472,7 +483,7 @@ export function waterBarriers(
   const tops: number[] = []
   for (const ring of water) {
     if (ring.length < 3) continue
-    const level = waterLevel(ring, provider)
+    const level = waterLevel(ring, provider, mapHalf)
     // Which side of a directed edge is the bank? The interior lies to one fixed
     // side of every edge, decided by the ring's winding; signed area tells us the
     // winding, so the outward normal lands the wall on the bank, not out over the

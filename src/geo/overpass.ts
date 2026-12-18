@@ -128,7 +128,7 @@ export function overpassQuery(b: BBox): string {
  * Paulo bug. Throwing instead lets the next mirror, and main's withRetry, try
  * again for a whole answer.
  */
-async function runQuery(query: string, signal?: AbortSignal): Promise<OverpassResponse> {
+export async function runQuery(query: string, signal?: AbortSignal): Promise<OverpassResponse> {
   let lastErr: unknown
   for (const url of OVERPASS_ENDPOINTS) {
     // Abort a mirror that hangs (queued behind a busy server) so we fail over

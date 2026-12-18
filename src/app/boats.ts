@@ -3,6 +3,7 @@ import type { Vec2 } from '../geo/types'
 import type { ElevationProvider } from '../terrain/provider'
 import { roomAt } from '../world/area'
 import { waterLevel } from '../world/water'
+import { BASE_RADIUS } from '../world/mapSize'
 import { pointInPolygon } from '../physics/collide'
 
 /** A ship needs this much clear water around it, in metres. */
@@ -148,13 +149,11 @@ export function circleClearOfHoles(
 /**
  * How far out to look for water, and how finely — metres.
  *
- * The whole map, and not a metre less: this is RADIUS in `main.ts`, the ground
- * mesh's half-size, and you can drive to any of it. It was 900m on a fog
- * argument, which was simply wrong — the fog hides what is far from the CAMERA,
- * not from the city centre, and the map's corners are 1414m out. Two lakes near
- * the edge of it therefore got nothing.
+ * The scan reaches the whole map (the city's radius, passed as `mapHalf` and
+ * defaulting to the baseline 1 km), not a metre less: the ground mesh's half-size
+ * is what you can drive to. It was 900m on a fog argument, which was simply
+ * wrong — the fog hides what is far from the CAMERA, not from the city centre.
  */
-const LOOK = 1000
 const LOOK_STEP = 40
 /**
  * How many of the roomiest spots to try before giving this water up.
@@ -225,12 +224,14 @@ function kindFor(room: number): Kind {
  * is a park.
  *
  * @param level the height the water sits at, from `waterLevel`
+ * @param mapHalf the world's half-size in metres (the city radius); defaults to 1 km
  */
 export function spots(
   ring: Vec2[],
   provider: ElevationProvider,
   level: number,
   holes: Vec2[][] = [],
+  mapHalf: number = BASE_RADIUS,
 ): { x: number; z: number; r: number }[] {
   const found: { x: number; z: number; r: number }[] = []
   // An island cut out of the body (a water multipolygon inner ring — the Île de
@@ -238,12 +239,12 @@ export function spots(
   // know about. Skip any sample sitting on one, so no boat is centred on it.
   const onIsland = (x: number, z: number): boolean =>
     holes.some((h) => h.length >= 3 && pointInPolygon(x, z, h))
-  // The whole map, and not a metre less: this is RADIUS in `main.ts`, the ground
-  // mesh's half-size, and you can drive to any of it. It was a 900m circle round
-  // the middle on a fog argument, which was simply wrong — the fog hides what is
-  // far from the CAMERA, and the map's corners are 1414m out.
-  for (let x = -LOOK; x <= LOOK; x += LOOK_STEP) {
-    for (let z = -LOOK; z <= LOOK; z += LOOK_STEP) {
+  // The whole map, and not a metre less: `mapHalf` is the city's radius, the
+  // ground mesh's half-size, and you can drive to any of it. It was a 900m
+  // circle round the middle on a fog argument, which was simply wrong — the fog
+  // hides what is far from the CAMERA, not from the centre.
+  for (let x = -mapHalf; x <= mapHalf; x += LOOK_STEP) {
+    for (let z = -mapHalf; z <= mapHalf; z += LOOK_STEP) {
       const r = roomAt(ring, x, z)
       if (r < ROWBOAT_ROOM) continue
       if (provider.heightAt(x, z) > level) continue // dry land inside the outline
@@ -267,13 +268,13 @@ export function spots(
       minZ = Math.min(minZ, p.z)
       maxZ = Math.max(maxZ, p.z)
     }
-    // Clamp to the map, exactly as the coarse sweep is bounded to ±LOOK — water
-    // that runs off the edge is not ours to put a boat on (a lake wholly off the
-    // map collapses to an empty box and yields nothing, as it must).
-    minX = Math.max(-LOOK, Math.min(LOOK, minX))
-    maxX = Math.max(-LOOK, Math.min(LOOK, maxX))
-    minZ = Math.max(-LOOK, Math.min(LOOK, minZ))
-    maxZ = Math.max(-LOOK, Math.min(LOOK, maxZ))
+    // Clamp to the map, exactly as the coarse sweep is bounded to ±mapHalf —
+    // water that runs off the edge is not ours to put a boat on (a lake wholly
+    // off the map collapses to an empty box and yields nothing, as it must).
+    minX = Math.max(-mapHalf, Math.min(mapHalf, minX))
+    maxX = Math.max(-mapHalf, Math.min(mapHalf, maxX))
+    minZ = Math.max(-mapHalf, Math.min(mapHalf, minZ))
+    maxZ = Math.max(-mapHalf, Math.min(mapHalf, maxZ))
     const step = Math.max(3, Math.min(maxX - minX, maxZ - minZ) / 8)
     for (let x = minX; x <= maxX; x += step) {
       for (let z = minZ; z <= maxZ; z += step) {
@@ -588,6 +589,7 @@ export function createBoats(
   rand: () => number = Math.random,
   maxBoats = 6,
   waterHoles: Vec2[][] = [],
+  mapHalf: number = BASE_RADIUS,
 ): Boats {
   const group = new THREE.Group()
   scene.add(group)
@@ -660,8 +662,8 @@ export function createBoats(
   const bodies = water
     .filter((ring) => ring.length >= 3)
     .map((ring) => {
-      const level = waterLevel(ring, provider)
-      return { ring, level, ranked: spots(ring, provider, level, waterHoles) }
+      const level = waterLevel(ring, provider, mapHalf)
+      return { ring, level, ranked: spots(ring, provider, level, waterHoles, mapHalf) }
     })
     .filter((b) => b.ranked.length > 0)
 

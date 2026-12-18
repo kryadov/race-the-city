@@ -42,6 +42,27 @@ describe('boats on small water', () => {
     // 6m across (radius 3, below MIN_ROOM): too small for even a rowboat.
     expect(spots(pond(6, 20, 20), wet, 0).length).toBe(0)
   })
+
+  it('looks across the whole 2 km map, not just its central 1 km', () => {
+    // A pond 1.5–1.7 km east of the centre: entirely outside the old 1 km map.
+    const far = pond(200, 1600, 0)
+    expect(spots(far, wet, 0)).toEqual([])
+    const found = spots(far, wet, 0, [], 2000)
+    expect(found.length).toBeGreaterThan(0)
+    for (const s of found) expect(Math.abs(s.x - 1600)).toBeLessThan(100)
+  })
+
+  it('floats a boat on a far pond when given the map half-extent', () => {
+    const far = pond(200, 1600, 0)
+    const nearScene = new THREE.Scene()
+    createBoats(nearScene, [far], wet, () => 0.5, 6)
+    expect((nearScene.children[0] as THREE.Group).children.length).toBe(0)
+
+    const wideScene = new THREE.Scene()
+    const boats = createBoats(wideScene, [far], wet, () => 0.5, 6, [], 2000)
+    expect((wideScene.children[0] as THREE.Group).children.length).toBeGreaterThan(0)
+    boats.dispose()
+  })
 })
 
 describe('boats and islands (water holes)', () => {

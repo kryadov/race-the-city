@@ -1,5 +1,6 @@
 import type { Road, Vec2 } from '../geo/types'
 import { getMinimapZoom, setMinimapZoom } from '../app/prefs'
+import { BASE_RADIUS } from '../world/mapSize'
 
 const SIZE = 172 // minimap diameter in px
 /** Zoom steps: world metres from centre to edge. Smaller = more zoomed in. */
@@ -36,7 +37,7 @@ export function createMinimap(root: HTMLElement): Minimap {
   const ctx = canvas.getContext('2d')!
 
   let offscreen: HTMLCanvasElement | null = null
-  let radiusM = 1000
+  let radiusM = BASE_RADIUS
 
   const clampZoom = (i: number): number => Math.max(0, Math.min(ZOOM_LEVELS.length - 1, Math.round(i)))
   let zoom = clampZoom(getMinimapZoom())

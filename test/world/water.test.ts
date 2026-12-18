@@ -84,6 +84,20 @@ describe('waterLevel', () => {
     expect(waterLevel(ring, high)).toBeCloseTo(100.2)
     expect(waterLevel(ring, low)).toBeCloseTo(-2.8)
   })
+
+  it('samples a 2 km map in a basin past the old 1 km rim', () => {
+    // A basin 1.15–1.85 km east of the centre: its banks sit at 0 while the bed
+    // inside is dug to -5. At the default 1 km sampling range no grid point lands
+    // inside, so the outline fallback floats it at 0.2; given the wider map half it
+    // finds the real bed.
+    const ring = [v(1150, -100), v(1850, -100), v(1850, 100), v(1150, 100)]
+    const provider = {
+      heightAt: (x: number, z: number) =>
+        x > 1150 && x < 1850 && z > -100 && z < 100 ? -5 : 0,
+    }
+    expect(waterLevel(ring, provider)).toBeCloseTo(0.2)
+    expect(waterLevel(ring, provider, 2000)).toBeCloseTo(-4.8)
+  })
 })
 
 describe('buildWater railing', () => {
@@ -103,6 +117,27 @@ describe('buildWater railing', () => {
   it('leaves a tiny pond unrailed', () => {
     const pond = [v(0, 0), v(6, 0), v(6, 6), v(0, 6)] // 24m perimeter, under the minimum
     expect(railingMesh(buildWater([pond], flat))).toBeUndefined()
+  })
+
+  it('floats a 2 km basin at its sampled bed level', () => {
+    const ring = [v(1150, -100), v(1850, -100), v(1850, 100), v(1150, 100)]
+    const provider = {
+      heightAt: (x: number, z: number) =>
+        x > 1150 && x < 1850 && z > -100 && z < 100 ? -5 : 0,
+    }
+    const surfaceY = (obj: THREE.Object3D): number | null => {
+      let y: number | null = null
+      obj.traverse((o) => {
+        const m = o as THREE.Mesh
+        const mat = m.material as THREE.MeshStandardMaterial | undefined
+        if (m.isMesh && mat && !Array.isArray(mat) && mat.color?.getHex() === 0x2f6db0) {
+          y = m.geometry.getAttribute('position').getY(0)
+        }
+      })
+      return y
+    }
+    expect(surfaceY(buildWater([ring], provider))).toBeCloseTo(0.2)
+    expect(surfaceY(buildWater([ring], provider, [], 2000))).toBeCloseTo(-4.8)
   })
 })
 

@@ -112,6 +112,7 @@ import { AudioEngine, indicatorTicked } from '../audio/audio'
 import { t } from '../i18n/i18n'
 import { geocode } from '../geo/geocode'
 import { bboxAround, fetchOsm, overpassQuery } from '../geo/overpass'
+import { probeRings } from '../geo/ringProbe'
 import { bboxKey, cacheGet, cachePut, cacheGetStale } from '../geo/cache'
 import { parseOsm } from '../geo/parse'
 import type { OverpassResponse } from '../geo/parse'
@@ -148,6 +149,7 @@ import { rectBounds, confineToBounds } from '../world/bounds'
 import { createTileCuller, type TileCuller } from '../world/tile'
 import { airspaceFor, type Airspace } from '../world/airBounds'
 import { createMistWall, type MistWall } from '../world/mistWall'
+import { BASE_RADIUS, DEFAULT_RADIUS, chooseRadius, extentFor, groundSegmentsFor } from '../world/mapSize'
 import { SpatialGrid } from '../physics/grid'
 import { roofUnder } from '../physics/collide'
 import { hittable, pointInPolygon, resolveAgainstCircles, bounce, type Circle } from '../physics/collide'
@@ -174,23 +176,29 @@ import {
   TURN_RIGHT_MAT,
 } from '../vehicle/model'
 
-const RADIUS = 1000
-// The drivable edge. The world is built from a ±RADIUS *square* bbox, so the
+// The world is a square centred on the geocoded city; its radius is chosen per
+// city in loadCity (the Overpass ring probe picks 1000 / 1500 / 2000 m, demo is
+// fixed at the 1000 m baseline asset). These per-city values are declared here,
+// above every consumer, so the load path updates them without a temporal-dead-
+// zone read at module scope (see AGENTS.md). The initial values are the
+// baseline 1 km derivation (edges 965/990, reach 945, mist 994).
+//
+// The drivable edge. The world is built from a ±worldRadius *square* bbox, so the
 // boundary is a square too (half-extents, centre→edge): a circle would leave the
 // corner buildings outside it and brake you in the middle of the outer streets.
 // The car brakes into the soft edge and stops at the hard one, just inside the
 // ground rim; the mist wall stands a few metres past it. Built against a
 // `WorldBounds` shape so a real OSM admin boundary can drop in later.
-const EDGE_SOFT = 965
-const EDGE_HARD = 990
-const bounds = rectBounds(EDGE_SOFT, EDGE_HARD)
+let worldRadius = BASE_RADIUS
+let worldExtent = extentFor(BASE_RADIUS)
+let bounds = rectBounds(worldExtent.edgeSoft, worldExtent.edgeHard)
 // Must-reach markers (taxi fares, time-trial gates) live within this half-extent —
 // comfortably inside the soft edge, so a target is never out past where you brake.
-const REACH_BOUND = EDGE_SOFT - 20
+// It travels with `worldExtent` so the edges and the reach can never drift apart.
 // The ground mesh's resolution. Everything that sits on the ground is sampled
 // through griddedProvider at this same figure, so the surface the car drives on
 // is the surface on screen — keep the two together or the car sinks again.
-const GROUND_SEGMENTS = 160
+let groundSegments = groundSegmentsFor(BASE_RADIUS)
 const sunScratch = new THREE.Vector3()
 
 const app = document.getElementById('app')!
@@ -218,7 +226,7 @@ const theme = new ThemeController(stage)
 // ceiling, so it is rebuilt per city (syncMistWall); this default stands until
 // the first city lands. Its colour tracks the fog each frame (see the loop), so
 // it stays right through day, night and neon without a ThemeController hook.
-let mist: MistWall = createMistWall(EDGE_HARD + 4)
+let mist: MistWall = createMistWall(worldExtent.mistHalf)
 stage.scene.add(mist.object)
 const driftFx = createDriftFx(stage.scene)
 driftFx.setEnabled(getDriftFx())
@@ -461,7 +469,7 @@ let provider: ElevationProvider = new FlatProvider()
 // Per-city airspace: rebuilt in loadCity once the terrain and roofs are known.
 let maxTerrain = 0
 let tallestRoof = 0
-let airspace: Airspace = airspaceFor(EDGE_HARD, 0, 0)
+let airspace: Airspace = airspaceFor(worldExtent.edgeHard, 0, 0)
 // After grid and provider, never above them: this reads both, and a `let`
 // declared further down is still in its temporal dead zone at module scope. The
 // boot check caught exactly this — the same trap that took the app down in
@@ -504,7 +512,7 @@ let lastBusStops: Vec2[] = [] // kept so a density rebuild can re-place the buse
 function syncMistWall(ceilingY: number): void {
   stage.scene.remove(mist.object)
   mist.dispose()
-  mist = createMistWall(EDGE_HARD + 4, ceilingY)
+  mist = createMistWall(worldExtent.mistHalf, ceilingY)
   mist.setColor((stage.scene.fog as THREE.Fog).color)
   stage.scene.add(mist.object)
 }
@@ -514,9 +522,9 @@ function maxTerrainHeight(p: ElevationProvider): number {
   let max = -Infinity
   const N = 48
   for (let i = 0; i <= N; i++) {
-    const x = -RADIUS + (2 * RADIUS * i) / N
+    const x = -worldRadius + (2 * worldRadius * i) / N
     for (let j = 0; j <= N; j++) {
-      const z = -RADIUS + (2 * RADIUS * j) / N
+      const z = -worldRadius + (2 * worldRadius * j) / N
       const h = p.heightAt(x, z)
       if (h > max) max = h
     }
@@ -615,8 +623,20 @@ async function loadCity(query: string): Promise<void> {
       u.searchParams.set('city', query)
       history.replaceState(null, '', u)
     }
+    // Pick the city's map radius: the baked demo is fixed at the baseline 1 km
+    // asset; a real city asks Overpass how much fabric sits in the two rings
+    // outside the baseline and grows to 1.5 or 2 km when the data justifies it.
+    // A failed or malformed probe falls back to the 1.5 km default.
+    let radius = BASE_RADIUS
+    if (!isDemo) {
+      loading.show(t('loading.osm'), 0.1)
+      const probe = await probeRings(center, loadAbort.signal)
+      if (loadAbort.signal.aborted) throw new DOMException('Aborted', 'AbortError')
+      radius = probe ? chooseRadius(probe.ring1500, probe.ring2000) : DEFAULT_RADIUS
+    }
+    const ext = extentFor(radius)
     const projector = new Projector(center)
-    const bbox = bboxAround(center, RADIUS)
+    const bbox = bboxAround(center, radius)
 
     if (!isDemo) {
       loading.show(t('loading.osm'), 0.2)
@@ -654,9 +674,17 @@ async function loadCity(query: string): Promise<void> {
         dem = new FlatProvider() // graceful fallback: flat ground beats no city
       }
     }
+    // Commit this city's derived map size now all the network work is done: the
+    // outgoing city kept its own bounds through the awaits above, and a failed
+    // switch must leave it untouched. Everything below is synchronous, so swapping
+    // the live constants here cannot race a frame.
+    worldRadius = radius
+    worldExtent = ext
+    bounds = rectBounds(ext.edgeSoft, ext.edgeHard)
+    groundSegments = groundSegmentsFor(radius)
     // Snap the DEM to the ground mesh's grid, so the car and everything else
     // sit on the surface that is actually drawn rather than on the raw data.
-    provider = griddedProvider(dem, RADIUS, GROUND_SEGMENTS)
+    provider = griddedProvider(dem, worldRadius, groundSegments)
     loading.show(t('loading.build'), 0.85)
 
     // clear previous world (and free its GPU resources; traversal covers tile
@@ -683,7 +711,7 @@ async function loadCity(query: string): Promise<void> {
     // Winter snow cover, calendar-driven and latitude-gated: a white Helsinki in
     // January, a bare Barcelona in the same week (snowCover ramps out by latitude).
     const snow = snowCover(szn, center.lat)
-    const ground = buildGround(provider, RADIUS, world.green, world.surfaces, GROUND_SEGMENTS, grass, seasonalSurfaces, snow)
+    const ground = buildGround(provider, worldRadius, world.green, world.surfaces, groundSegments, grass, seasonalSurfaces, snow)
     facades?.dispose() // the outgoing city's facade textures
     const { mesh: buildingsMesh, footprints, tops, facades: newFacades } = buildBuildings(world.buildings, provider, snow)
     facades = newFacades
@@ -739,11 +767,11 @@ async function loadCity(query: string): Promise<void> {
     holeQuery = makeHoleQuery(openManholesOf(manholes)) // a wheel dips into the ajar ones
     roadDetailMesh = detail
     roadDetailMesh.visible = getRoadDetail()
-    const waterMesh = buildWater(world.water, provider, world.waterHoles)
+    const waterMesh = buildWater(world.water, provider, world.waterHoles, worldRadius)
     // Cache each body's surface height once, so bubbles know how high to rise.
     waterLevels = world.water
       .filter((r) => r.length >= 3)
-      .map((ring) => ({ ring, level: waterLevel(ring, provider) }))
+      .map((ring) => ({ ring, level: waterLevel(ring, provider, worldRadius) }))
     const parkingMesh = buildParking(world.parking, provider)
     // Sports pitches: a marked green field with goals/hoops and a few figures.
     // Static, decorative (no collider) — built before setWorld so its materials
@@ -754,13 +782,13 @@ async function loadCity(query: string): Promise<void> {
     const parkedCarList = collectParkedCars(world.parking, parkedRng(PARKED_SEED))
     const propsMesh = buildProps(world.props, provider)
     // Benches along the embankments, facing the water — someone always sat on them.
-    const watersideBenches = watersideBenchSpots(world.water, world.waterHoles, RADIUS, Math.random)
+    const watersideBenches = watersideBenchSpots(world.water, world.waterHoles, worldRadius, Math.random)
     const furnitureMesh = buildStreetFurniture(world.benches, world.busStops, world.roads, provider, Math.random, world.water, world.waterHoles, watersideBenches)
     const poiMesh = buildPoiMarkers(world.pois, provider)
     const { object: greenMesh, perches: greenPerches } = buildGreenery(world.green, world.trees, provider, center.lat, world.forests, world.props.map((p) => p.at)) // keep trees off statues/fountains
     // Fill the bare ground between buildings with the odd bench and clump of trees.
     const infillMesh = buildInfill(world.buildings, world.roads, world.trees, world.water, provider, Math.random)
-    const seaMesh = buildSea(world.coast, RADIUS, provider)
+    const seaMesh = buildSea(world.coast, worldRadius, provider)
     ground.receiveShadow = true
     roadsMesh.receiveShadow = true
     buildingsMesh.traverse((o) => {
@@ -792,7 +820,7 @@ async function loadCity(query: string): Promise<void> {
     crops?.dispose()
     crops = createCrops(stage.scene, world.surfaces, provider)
     theme.setWorld({ ground, buildings: buildingsMesh, roads: roadsMesh, greenery: greenMesh, roadDetail: roadDetailMesh, streetFurniture: furnitureMesh, poiMarkers: poiMesh, crops: crops.object, pitches: pitchesMesh, archways: archways.object })
-    minimap.setWorld(world.roads, footprints, world.water, world.green, RADIUS)
+    minimap.setWorld(world.roads, footprints, world.water, world.green, worldRadius)
     roadLabels.setWorld(world.roads, provider, decks, world.waterNames) // bridge names ride the deck; rivers get their name too
     // index buildings (with heights) so the camera can tell when one blocks the car
     occHeight.clear()
@@ -818,7 +846,7 @@ async function loadCity(query: string): Promise<void> {
     maxTerrain = maxTerrainHeight(provider)
     tallestRoof = 0
     for (const top of archways.tops) if (top > tallestRoof) tallestRoof = top
-    airspace = airspaceFor(EDGE_HARD, maxTerrain, tallestRoof)
+    airspace = airspaceFor(ext.edgeHard, maxTerrain, tallestRoof)
     syncMistWall(airspace.ceilingY)
 
     // Fountains and statues are as solid as walls; the grid takes polygons. It
@@ -832,7 +860,7 @@ async function loadCity(query: string): Promise<void> {
     // across (no more invisible wall over a bridge). Height-gated to the rail's
     // height, so a grounded car is stopped at the quay but a jump/hover still sails
     // over into the water. A natural (unembanked) shore stays open — you sink there.
-    const waterWalls = waterBarriers(world.water, provider, world.roads)
+    const waterWalls = waterBarriers(world.water, provider, world.roads, worldRadius)
     // Buildings a road/rail cuts through are already replaced by their carved
     // remainders in `archways.footprints`/`.tops` (parallel), so the corridor is
     // open in the grid while the rest of the building stays solid.
@@ -931,12 +959,12 @@ async function loadCity(query: string): Promise<void> {
     }
     // scatter nitro pickups on road vertices around the car — must run after the
     // pose above is settled, so a resumed session gets bottles where it left off
-    // On-map road vertices only: some OSM roads run past the ±RADIUS ground, and
-    // a pickup scattered out there floats off the edge of the world. (Bridges are
-    // skipped too — their points are the deck's, not the ground's.)
+    // On-map road vertices only: some OSM roads run past the ±worldRadius ground,
+    // and a pickup scattered out there floats off the edge of the world. (Bridges
+    // are skipped too — their points are the deck's, not the ground's.)
     const scatterOn = normalRoads
       .flatMap((r) => r.points)
-      .filter((p) => Math.abs(p.x) <= RADIUS && Math.abs(p.z) <= RADIUS)
+      .filter((p) => Math.abs(p.x) <= worldRadius && Math.abs(p.z) <= worldRadius)
     cans.setSpots(scatterOn, provider, car.x, car.z)
     fuel = 1 // a new city starts with a full tank
     nitro.setSpots(
@@ -945,6 +973,7 @@ async function loadCity(query: string): Promise<void> {
       car.x,
       car.z,
       normalRoads, // lay a spaced nitro corridor along long straight arterials
+      worldRadius,
     )
     carPickups.setSpots(scatterOn, provider, car.x, car.z) // pickable cars for arcade mode
     hud.setDistance(odometer)
@@ -960,7 +989,7 @@ async function loadCity(query: string): Promise<void> {
     people?.dispose()
     people = createPedestrians(stage.scene, world.roads, provider, Math.random, crowdFor(density, 22), world.water, center.lat, decks, world.waterHoles)
     boats?.dispose()
-    boats = createBoats(stage.scene, world.water, provider, Math.random, countFor(density, 4), world.waterHoles)
+    boats = createBoats(stage.scene, world.water, provider, Math.random, countFor(density, 4), world.waterHoles, worldRadius)
     livingParking?.dispose()
     // A few lots come alive: cars drive in/out of their bays, all motion kept
     // inside the lot polygon (never onto a road), atop the static parked cars.
@@ -989,14 +1018,14 @@ async function loadCity(query: string): Promise<void> {
     const party = celebration(new Date())
     partyTimer = party?.firework ? makeFireworkTimer(Math.random) : null
     autopilot.reset(world.roads, car)
-    trial.reset(world.roads, provider, car, REACH_BOUND) // gates within reach, not past the edge
+    trial.reset(world.roads, provider, car, ext.reachBound) // gates within reach, not past the edge
     rivals.reset(world.roads, grid, provider, car, trial.course())
-    taxi.reset(world.roads, provider, car, REACH_BOUND) // a fresh fare in the new city, on the map
+    taxi.reset(world.roads, provider, car, ext.reachBound) // a fresh fare in the new city, on the map
     // Excursion targets: the tourism/historic landmark POIs, kept on the map (must-reach markers).
     lastLandmarks = world.pois
       .filter((p) => p.kind === 'landmark')
       .map((p) => ({ x: p.x, z: p.z }))
-      .filter((p) => Math.abs(p.x) <= REACH_BOUND && Math.abs(p.z) <= REACH_BOUND)
+      .filter((p) => Math.abs(p.x) <= ext.reachBound && Math.abs(p.z) <= ext.reachBound)
     excursion.reset(lastLandmarks, provider, car)
     chase.reset(world.roads, grid, provider, car) // cops spawn far off, on the road graph
     // Aircraft never run ground-only modes.
@@ -1545,13 +1574,13 @@ function applyMode(m: Mode): void {
   // Trial / race gates + HUD + rivals.
   trial.setEnabled(wantsTrial)
   trialHud.setVisible(wantsTrial)
-  if (wantsTrial && car) trial.reset(lastRoads, provider, car, REACH_BOUND)
+  if (wantsTrial && car) trial.reset(lastRoads, provider, car, worldExtent.reachBound)
   rivals.setEnabled(wantsRace)
   if (wantsRace && car) rivals.reset(lastRoads, grid, provider, car, trial.course())
   // Taxi shift.
   taxi.setEnabled(m === 'taxi')
   taxiHud.setVisible(m === 'taxi')
-  if (m === 'taxi' && car) taxi.reset(lastRoads, provider, car, REACH_BOUND)
+  if (m === 'taxi' && car) taxi.reset(lastRoads, provider, car, worldExtent.reachBound)
   // Excursion / tour of the city sights.
   excursion.setEnabled(m === 'excursion')
   excursionHud.setVisible(m === 'excursion')
@@ -1663,7 +1692,7 @@ const menu = createMenu(
       people?.dispose()
       people = createPedestrians(stage.scene, lastRoads, provider, Math.random, crowdFor(density, 22), lastWater, lastLat, decks, lastWaterHoles)
       boats?.dispose()
-      boats = createBoats(stage.scene, lastWater, provider, Math.random, countFor(density, 4), lastWaterHoles)
+      boats = createBoats(stage.scene, lastWater, provider, Math.random, countFor(density, 4), lastWaterHoles, worldRadius)
       livingParking?.dispose()
       livingParking = createLivingParking(stage.scene, lastParking, provider, Math.random)
       buses?.dispose()
@@ -1758,12 +1787,12 @@ const menu = createMenu(
       const spots = lastRoads
         .filter((r) => !r.bridge && !r.tunnel)
         .flatMap((r) => r.points)
-        .filter((p) => Math.abs(p.x) <= RADIUS && Math.abs(p.z) <= RADIUS) // keep pickups on the map
+        .filter((p) => Math.abs(p.x) <= worldRadius && Math.abs(p.z) <= worldRadius) // keep pickups on the map
       nitro.setSpots(spots, provider, car.x, car.z)
       cans.setSpots(spots, provider, car.x, car.z)
       autopilot.reset(lastRoads, car)
       if (trial.enabled()) {
-        trial.reset(lastRoads, provider, car, REACH_BOUND)
+        trial.reset(lastRoads, provider, car, worldExtent.reachBound)
         rivals.reset(lastRoads, grid, provider, car, trial.course()) // back on the start line with you
       }
     },
