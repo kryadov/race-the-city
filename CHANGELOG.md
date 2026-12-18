@@ -6,6 +6,25 @@ you play-test that version.
 > Keep this current: every release adds an entry here in the same change as the version bump
 > (see AGENTS.md). The recent entries carry a "what to look for" so a new feature is easy to find.
 
+## v0.151.0 — the bigger map: 1.5× by default, 2× where the city continues
+- **A larger, adaptive city.** The map grows from ±1 km to **±1.5 km by default** and to **±2 km**
+  where the built-up city keeps going around you; sparse villages and the demo stay at a compact
+  ±1 km. A quick map probe picks the radius before loading, the choice is remembered per city,
+  and if the probe fails it falls back to 1.5 km. The edge, mist wall, bounds, pickups and minimap
+  all follow the new radius.
+- **Tiled world for speed.** Static layers (buildings, roads and road details, bridges, props,
+  greenery, parked cars, furniture, parking, infill, water) are sliced into ~500 m tiles and
+  culled by frustum and distance each frame, so the bigger map keeps frame time close to before.
+  Every tile keeps its neon look and is disposed on city switch.
+- **Faster load.** Ground polygon colouring and street-label lookups are spatially indexed
+  instead of scanning the whole map each step.
+- **Fixed: plane banking snaps.** The plane's visual bank now eases toward its turn angle instead
+  of jumping when you press or release A/D.
+- 👀 Load a dense capital (e.g. Paris, Moscow, New York) and check the map reaches 1.5–2 km, then
+  check FPS while driving; drive out to the new edge and confirm the mist wall / amber marker and
+  minimap match it, grab pickups in the new area, toggle neon, bank hard in the plane, and switch
+  cities to confirm no stutter or leak.
+
 ## v0.150.0 — flight: plane and helicopter
 - **Two new aircraft, a ✈ plane and a 🚁 helicopter, in the picker's new Air group.** **W/S**
   throttle forward and back, **A/D** steer (the plane banks into turns), and **Space** climbs /

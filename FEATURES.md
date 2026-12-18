@@ -65,6 +65,13 @@ banks in corners.
   reset-location button puts you back on the start line without a reload.
 - Loading shows a **progress bar**, retries a flaky fetch up to 3 times, and caches the map so a
   revisit is instant.
+- **A bigger, adaptive map** — the city spans **±1.5 km by default**, and grows to **±2 km**
+  where the built-up city continues around you; sparse villages and the start-screen demo stay at
+  a compact **±1 km**. The radius is probed before loading, remembered per city, and the edge,
+  mist wall, pickups and minimap all scale with it.
+- **Tiled world** — static layers are split into ~500 m tiles and culled by view and distance
+  each frame, so the larger map keeps its frame rate comparable to the old 1 km one; ground
+  colouring and street-label lookups are spatially indexed instead of scanning the whole city.
 - **The world has an edge** — a marked boundary rings the map; drive to it and the car eases to
   a stop against a wall of mist rather than sailing off into nothing.
 - **The air has an edge too** — approaching the square map edge while flying trips a soft warning
@@ -104,7 +111,8 @@ fountain or statue mid-jump.
 
 Both can **take off from and land anywhere**: terrain, streets, a bridge deck or a rooftop.
 
-- **Plane** — needs forward speed to lift off (about 32 m/s), banks into turns, climbs / pitches
+- **Plane** — needs forward speed to lift off (about 32 m/s), banks into turns (easing smoothly
+  into and out of the bank), climbs / pitches
   nose-up with **Space** and pitches nose-down with **Shift / C**. Slow below lift speed in the air
   and it stalls and sinks; hit the ground too hard and it bounces instead of landing. In a fresh
   city it starts in clear air ~60 m above the start pose; picked mid-session it spawns ~60 m above
