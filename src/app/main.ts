@@ -106,6 +106,7 @@ import {
   setSession,
   clearSession,
   resetSettings,
+  type Session,
 } from './prefs'
 import { AudioEngine, indicatorTicked } from '../audio/audio'
 import { t } from '../i18n/i18n'
@@ -153,7 +154,14 @@ import { createCar, stepCar, type CarState, type CarInput } from '../vehicle/car
 import { stepFlight, flightSpawn } from '../vehicle/flight'
 import { Keyboard, hotkeyFor } from '../vehicle/input'
 import { VEHICLES, LEANS, HOVERS, HOVER_H, FLIES, thirstOf, type VehicleType } from '../vehicle/vehicles'
-import { isFlying, vehicleAfterPick, sessionPose, restoreAircraftY } from './flightMode'
+import {
+  isFlying,
+  vehicleAfterPick,
+  sessionPose,
+  restoreAircraftY,
+  shouldSaveSession,
+  sessionForLoad,
+} from './flightMode'
 import { BEACON_RED, BEACON_BLUE } from '../vehicle/models/parts'
 import {
   buildVehicleMesh,
@@ -199,8 +207,8 @@ let odometer = 0 // metres driven, carried in the session
 // The start screen is up: a city drives itself as a backdrop, the player's
 // driving input is ignored, and the autopilot is forced on. Cleared on Play.
 let attract = true
-/** Set by the start-screen Continue button: only that load restores the saved vehicle/pose. */
-let continueLoad = false
+/** Snapshot of the saved session taken when Continue was pressed (cleared once a load consumes it). */
+let continueSession: Session | null = null
 hud.setVisible(getHud())
 const keyboard = new Keyboard()
 const touch = createTouchControls(ui)
@@ -550,9 +558,11 @@ async function loadCity(query: string): Promise<void> {
   const gen = ++cityGeneration // this load's id, to spot a stale live-weather result later
   // Only the Continue button restores the saved session: an attract backdrop
   // load (or a Play/city pick) must not overwrite the player's menu choice or
-  // drop the demo/backdrop at a saved pose.
-  const restoreSession = continueLoad
-  continueLoad = false
+  // drop the demo/backdrop at a saved pose. The snapshot was taken synchronously
+  // when Continue was pressed, so an autosave during the async load cannot
+  // break the restore.
+  const restoreSession = continueSession
+  continueSession = null
   if (errorDismiss) {
     clearTimeout(errorDismiss) // a fresh load supersedes any lingering failure notice
     errorDismiss = undefined
@@ -846,8 +856,7 @@ async function loadCity(query: string): Promise<void> {
     cityStart = { x: start?.x ?? 0, z: start?.z ?? 0, heading: start?.heading ?? 0 }
     // restore the saved vehicle (legacy saves have no vehicle → car) before the
     // pose is settled, so the mesh and spawn rule match what is being restored.
-    const sess = getSession()
-    const sessMatch = restoreSession && sess && sess.city === query ? sess : null
+    const sessMatch = sessionForLoad(restoreSession, query)
     if (sessMatch) vehicle = sessMatch.vehicle ?? 'car'
     const flyingVehicle = isFlying(vehicle)
     // The attract backdrop always drives a ground car, even when the saved /
@@ -1964,7 +1973,7 @@ function startContinue(): void {
   const sess = getSession()
   if (!sess) return
   attract = false
-  continueLoad = true // this load restores the saved vehicle + pose
+  continueSession = sess // snapshot now; a load-time autosave must not clobber it
   menu.enterLoading() // backdrop stays up as a loading screen while the city comes in
   replayControls.setVisible(true)
   audio.resume()
@@ -1981,7 +1990,7 @@ void loadCity(linkCity || DEMO_CITY)
 // Never during the attract backdrop: the menu may have an aircraft picked while
 // the stage still drives a ground car, and that mismatched pose must not be saved.
 const saveSession = (): void => {
-  if (car && currentCity && !attract) {
+  if (car && currentCity && shouldSaveSession(attract, loading_)) {
     setSession({
       city: currentCity,
       x: car.x,

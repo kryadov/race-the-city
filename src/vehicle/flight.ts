@@ -32,8 +32,29 @@ const WALL_SLIDE = 0.9
 const MAX_TAXI_SLOPE = 0.6
 /** Minimum drop tolerance for stepping off a surface, in metres. */
 const MIN_TAXI_DROP = 0.25
+/** Minimum upward step treated as terrain rising ahead (not an overhead roof/deck). */
+const MIN_SURFACE_RISE = 0.25
 /** Ground-taxi steering authority while pinned against the hard edge. */
 const EDGE_TAXI_STEER = 0.35
+
+/**
+ * Whether a surface at `surfaceY` can be landed on / followed from `carY`,
+ * given the surface at the previous position (`oldSurfaceY`) and the horizontal
+ * distance travelled this frame. Natural terrain rising ahead is reachable up
+ * to the steepest slope a frame can climb; a roof or bridge deck that was
+ * already above the aircraft (or sits many metres overhead) is not terrain and
+ * must not pull it upward.
+ */
+function surfaceReachable(
+  carY: number,
+  oldSurfaceY: number,
+  surfaceY: number,
+  travel: number,
+): boolean {
+  if (oldSurfaceY > carY + GROUND_EPS) return false
+  const rise = surfaceY - carY
+  return rise <= Math.max(MIN_SURFACE_RISE, travel * MAX_TAXI_SLOPE)
+}
 /** Vertical ease rates (1/s) for helicopter collective and plane pitch. */
 const HELI_VY_EASE = 4
 const PLANE_VY_EASE = 2.5
@@ -231,7 +252,10 @@ function stepHeli(
     car.y,
   )
 
+  const groundHere = provider.heightAt(car.x, car.z)
   const surfaceY = provider.heightAt(moved.x, moved.z)
+  const travel = Math.hypot(moved.x - car.x, moved.z - car.z)
+  const reachable = surfaceReachable(car.y, groundHere, surfaceY, travel)
   const target = lift * (lift >= 0 ? HELI_CLIMB_RATE : HELI_DESCENT_RATE)
   let y = car.y
   let vy = car.vy
@@ -245,7 +269,7 @@ function stepHeli(
     if (onSurface) y = surfaceY
     vy += (target - vy) * (1 - Math.exp(-HELI_VY_EASE * dt))
     y += vy * dt
-    if (y <= surfaceY && car.y >= surfaceY - GROUND_EPS) {
+    if (y <= surfaceY && reachable) {
       // Landing is always accepted: the descent rate never exceeds the limit.
       y = surfaceY
       vy = 0
@@ -370,9 +394,10 @@ function stepPlane(
     if (spd < PLANE_LIFT_SPEED * 0.75) target = Math.min(target, STALL_SINK)
     vy += (target - vy) * (1 - Math.exp(-PLANE_VY_EASE * dt))
     y = car.y + vy * dt
-    // Only land on a surface that was at or below where we came from: an
-    // elevated deck/roof overhead is not ground to snap up onto.
-    const fromAbove = car.y >= surfaceY - GROUND_EPS
+    // Only land on a surface that was at or below where we came from, or
+    // natural terrain rising within a slope's reach: an elevated deck/roof
+    // overhead is not ground to snap up onto.
+    const fromAbove = surfaceReachable(car.y, groundHere, surfaceY, stepDist)
     if (fromAbove && y <= surfaceY) {
       if (vy >= -PLANE_LAND_MAX_VY) {
         y = surfaceY

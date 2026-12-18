@@ -55,3 +55,24 @@ export function restoreAircraftY(
   const roofFloor = roofY !== null && y >= roofY - roofSnap ? roofY : -Infinity
   return Math.min(ceilingY, Math.max(terrainY, roofFloor, y))
 }
+
+/**
+ * Whether the periodic/beforeunload session save may write. Never during the
+ * attract backdrop (the stage drives a ground car while the menu may hold an
+ * aircraft pick) and never while a city load is in flight (Continue clears
+ * attract before its load finishes; an autosave then would clobber the very
+ * session being restored).
+ */
+export function shouldSaveSession(attract: boolean, loading: boolean): boolean {
+  return !attract && !loading
+}
+
+/**
+ * Pick the saved session snapshot to restore for a load, or null when the
+ * snapshot is absent or belongs to another city. Restoring from the snapshot
+ * captured when Continue was pressed keeps the restore immune to session
+ * storage writes that happen during the asynchronous city load.
+ */
+export function sessionForLoad<T extends { city: string }>(snapshot: T | null, query: string): T | null {
+  return snapshot && snapshot.city === query ? snapshot : null
+}

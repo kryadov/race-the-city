@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { isFlying, vehicleAfterPick, sessionPose, menuModeLocks, restoreAircraftY } from '../../src/app/flightMode'
+import {
+  isFlying,
+  vehicleAfterPick,
+  sessionPose,
+  menuModeLocks,
+  restoreAircraftY,
+  shouldSaveSession,
+  sessionForLoad,
+} from '../../src/app/flightMode'
 import { createCar } from '../../src/vehicle/car'
 
 describe('flight mode helpers', () => {
@@ -43,5 +51,19 @@ describe('flight mode helpers', () => {
     expect(restoreAircraftY(5, 90, 10, null, 370, 2)).toBe(10)
     expect(restoreAircraftY(500, 90, 10, 30, 370, 2)).toBe(370)
     expect(restoreAircraftY(undefined, 90, 10, 30, 370, 2)).toBe(90)
+  })
+
+  it('blocks session saves during attract and during a city load', () => {
+    expect(shouldSaveSession(false, false)).toBe(true)
+    expect(shouldSaveSession(true, false)).toBe(false) // attract backdrop car
+    expect(shouldSaveSession(false, true)).toBe(false) // Continue load in flight
+    expect(shouldSaveSession(true, true)).toBe(false)
+  })
+
+  it('restores a Continue snapshot for the requested city even if storage changed', () => {
+    const snap = { city: 'Paris', x: -12, vehicle: 'plane' as const, y: 140 }
+    expect(sessionForLoad(snap, 'Paris')).toBe(snap)
+    expect(sessionForLoad(snap, 'Tokyo')).toBeNull()
+    expect(sessionForLoad(null, 'Paris')).toBeNull()
   })
 })

@@ -186,6 +186,25 @@ describe('stepFlight — plane', () => {
     expect(h.y).toBeLessThan(9)
   })
 
+  it('plane flying level into rising terrain grounds on the slope instead of tunneling', () => {
+    // Terrain climbs at 0.2 m per metre; the plane skims level from just above it.
+    const rising: ElevationProvider = { heightAt: (x) => 9.8 + Math.max(0, x) * 0.2 }
+    let c = { ...createCar(), x: 0, z: 0, y: 10, heading: 0, vx: 30, vy: 0 }
+    for (let i = 0; i < 20; i++) {
+      c = stepFlight(c, noInput, 0.1, grid, rising, VEHICLES.plane, 'plane', air)
+      expect(c.y).toBeGreaterThanOrEqual(rising.heightAt(c.x, c.z) - 1e-6)
+    }
+  })
+
+  it('helicopter flying level into rising terrain grounds on the slope instead of tunneling', () => {
+    const rising: ElevationProvider = { heightAt: (x) => 9.8 + Math.max(0, x) * 0.2 }
+    let h = { ...createCar(), x: 0, z: 0, y: 10, heading: 0, vx: 20, vy: 0 }
+    for (let i = 0; i < 10; i++) {
+      h = stepFlight(h, noInput, 0.1, grid, rising, VEHICLES.helicopter, 'helicopter', air)
+      expect(h.y).toBeGreaterThanOrEqual(rising.heightAt(h.x, h.z) - 1e-6)
+    }
+  })
+
   it('plane banks and turns with steer in the air', () => {
     let c = { ...createCar(), y: 100, vx: 45, vz: 0 }
     c = stepFlight(c, { ...noInput, steer: 1, throttle: 1 }, 0.2, grid, flat, VEHICLES.plane, 'plane', air)
