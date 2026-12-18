@@ -95,6 +95,30 @@ describe('ThemeController', () => {
     expect(treeMat.emissive.getHex()).toBe(dayEmissive)
   })
 
+  it('neon-styles roof clutter (instanced) while staying visible, and restores it on day', () => {
+    const { stage } = makeStage()
+    const theme = new ThemeController(stage)
+    const roofClutter = new THREE.Group()
+    roofClutter.add(new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x9aa0a6, flatShading: true }), 2))
+    const world = { ...makeWorld(), roofClutter }
+    theme.setWorld(world)
+    const mat = (roofClutter.children[0] as THREE.InstancedMesh).material as THREE.MeshStandardMaterial
+    const dayEmissive = mat.emissive.getHex()
+    const dayIntensity = mat.emissiveIntensity
+
+    theme.toggle() // neon
+    expect(mat.wireframe).toBe(true)
+    expect(mat.emissive.getHex()).not.toBe(dayEmissive)
+    expect(mat.emissiveIntensity).toBe(1)
+    expect(world.buildings.visible).toBe(false)
+    expect(roofClutter.visible).toBe(true) // separate from buildings, not hidden
+
+    theme.toggle() // day
+    expect(mat.wireframe).toBe(false)
+    expect(mat.emissive.getHex()).toBe(dayEmissive)
+    expect(mat.emissiveIntensity).toBe(dayIntensity)
+  })
+
   it('switches back to day: restores solids, ground color, sky, hides edges', () => {
     const { stage, scene } = makeStage()
     const theme = new ThemeController(stage)

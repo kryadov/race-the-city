@@ -65,7 +65,7 @@ export function createStage(mount: HTMLElement, quality: Quality = 'normal'): St
   renderer.setSize(window.innerWidth, window.innerHeight)
   renderer.setPixelRatio(pixelRatioFor(quality))
   renderer.shadowMap.enabled = quality !== 'low'
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  renderer.shadowMap.type = THREE.PCFShadowMap
   mount.appendChild(renderer.domElement)
 
   const scene = new THREE.Scene()

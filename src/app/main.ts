@@ -127,6 +127,7 @@ import { buildGround } from '../world/ground'
 import { season, snowCover } from '../world/season'
 import { startPose } from '../world/start'
 import { buildBuildings } from '../world/buildings'
+import { buildRoofClutter } from '../world/roofClutter'
 import { buildArchways, type DrivableWay } from '../world/archways'
 import { buildRoads, buildRailways, roadWidth } from '../world/roads'
 import { buildDecks, createDeckIndex, surfaceUnder, type DeckIndex } from '../world/bridge'
@@ -759,6 +760,10 @@ async function loadCity(query: string): Promise<void> {
     facades?.dispose() // the outgoing city's facade textures
     const { mesh: buildingsMesh, footprints, tops, facades: newFacades } = buildBuildings(world.buildings, provider, snow)
     facades = newFacades
+    // Rooftop clutter (AC units, vents, chimneys, antennas): deterministic per
+    // footprint, instanced per kind+tile, decorative (no colliders). Built from
+    // the same footprints/tops as the building meshes so props sit on their roofs.
+    const roofClutter = buildRoofClutter(footprints, tops)
     const normalRoads = world.roads.filter((r) => !r.bridge && !r.tunnel)
     const bridgeRoads = world.roads.filter((r) => r.bridge)
     const roadsMesh = buildRoads(normalRoads, provider)
@@ -842,7 +847,7 @@ async function loadCity(query: string): Promise<void> {
     greenMesh.traverse((o) => {
       o.castShadow = true
     })
-    for (const obj of [ground, seaMesh, greenMesh, infillMesh, waterMesh, parkingMesh, pitchesMesh, parkedCarsMesh, propsMesh, furnitureMesh, poiMesh, railsMesh, tunnelsMesh, roadsMesh, bridgesMesh, roadDetailMesh, buildingsMesh, archways.object]) {
+    for (const obj of [ground, seaMesh, greenMesh, infillMesh, waterMesh, parkingMesh, pitchesMesh, parkedCarsMesh, propsMesh, furnitureMesh, poiMesh, railsMesh, tunnelsMesh, roadsMesh, bridgesMesh, roadDetailMesh, buildingsMesh, roofClutter, archways.object]) {
       stage.scene.add(obj)
       worldGroup.push(obj)
     }
@@ -866,7 +871,7 @@ async function loadCity(query: string): Promise<void> {
     // the mown strips reset with the field.
     crops?.dispose()
     crops = createCrops(stage.scene, world.surfaces, provider)
-    theme.setWorld({ ground, buildings: buildingsMesh, roads: roadsMesh, greenery: greenMesh, roadDetail: roadDetailMesh, streetFurniture: furnitureMesh, poiMarkers: poiMesh, crops: crops.object, pitches: pitchesMesh, archways: archways.object })
+    theme.setWorld({ ground, buildings: buildingsMesh, roads: roadsMesh, greenery: greenMesh, roadDetail: roadDetailMesh, streetFurniture: furnitureMesh, poiMarkers: poiMesh, crops: crops.object, pitches: pitchesMesh, archways: archways.object, roofClutter })
     minimap.setWorld(world.roads, footprints, world.water, world.green, worldRadius)
     roadLabels.setWorld(world.roads, provider, decks, world.waterNames) // bridge names ride the deck; rivers get their name too
     // index buildings (with heights) so the camera can tell when one blocks the car

@@ -44,6 +44,9 @@ export interface WorldRefs {
   /** Stone gate frames stood over roads that cut through a building — static world,
    *  one merged mesh, flipped by material here. Optional: a city may have no crossing. */
   archways?: THREE.Object3D
+  /** Rooftop clutter (AC units, vents, chimneys, antennas) — instanced, static
+   *  world, flipped by material here. Optional: a city may have no flat roof. */
+  roofClutter?: THREE.Object3D
 }
 
 /** A material we recolour for neon, plus its day values to restore. */
@@ -138,6 +141,7 @@ export class ThemeController {
     if (world.crops) collect(world.crops, NEON_CROP)
     if (world.pitches) collect(world.pitches, NEON_PITCH)
     if (world.archways) collect(world.archways, NEON_ARCH)
+    if (world.roofClutter) collect(world.roofClutter, NEON_DETAIL)
   }
 
   /**
