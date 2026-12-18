@@ -6,6 +6,7 @@ import type { DeckIndex } from '../world/bridge'
 const MAX_DIST = 220 // metres from the car to show a label
 const MAX_LABELS = 14 // cap concurrently drawn labels
 const CELL = 250 // metres per spatial bucket for labels
+const CELL_RADIUS = Math.ceil(MAX_DIST / CELL) // neighbour cells to check around the car
 const LABEL_UP = 1 // metres above the surface the name floats
 const ROAD_COLOR = '#fff'
 const WATER_COLOR = '#bfe3ff' // a soft blue, so a river name reads as water, not a street
@@ -55,10 +56,10 @@ export function createRoadLabels(root: HTMLElement): RoadLabels {
   resize()
   window.addEventListener('resize', resize)
 
-  let cells = new Map<string, Label[]>()
+  // Nested maps keyed by integer cell coords — no string keys allocated per frame.
+  let cells = new Map<number, Map<number, Label[]>>()
   let enabled = false
   const ndc = new THREE.Vector3()
-  const cellKey = (x: number, z: number): string => `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`
 
   return {
     setWorld(roads, provider, decks, waterNames = []) {
@@ -89,12 +90,15 @@ export function createRoadLabels(root: HTMLElement): RoadLabels {
       // Bucket the labels into 250m cells so update() only touches neighbours
       // of the car instead of every named street in the map. Replacing the map
       // drops the previous city's buckets on a city switch.
-      cells = new Map<string, Label[]>()
+      cells = new Map<number, Map<number, Label[]>>()
       for (const l of byName.values()) {
-        const key = cellKey(l.pos.x, l.pos.z)
-        const bucket = cells.get(key)
+        const cx = Math.floor(l.pos.x / CELL)
+        const cz = Math.floor(l.pos.z / CELL)
+        let column = cells.get(cx)
+        if (!column) cells.set(cx, (column = new Map<number, Label[]>()))
+        const bucket = column.get(cz)
         if (bucket) bucket.push(l)
-        else cells.set(key, [l])
+        else column.set(cz, [l])
       }
     },
 
@@ -115,12 +119,11 @@ export function createRoadLabels(root: HTMLElement): RoadLabels {
       // Only buckets whose cells can hold a label within MAX_DIST of the car
       // (MAX_DIST < CELL, so the 3×3 neighbourhood around the car's cell).
       const near: { l: Label; d: number }[] = []
-      const radius = Math.ceil(MAX_DIST / CELL)
       const carCX = Math.floor(carX / CELL)
       const carCZ = Math.floor(carZ / CELL)
-      for (let cz = carCZ - radius; cz <= carCZ + radius; cz++) {
-        for (let cx = carCX - radius; cx <= carCX + radius; cx++) {
-          const bucket = cells.get(`${cx},${cz}`)
+      for (let cz = carCZ - CELL_RADIUS; cz <= carCZ + CELL_RADIUS; cz++) {
+        for (let cx = carCX - CELL_RADIUS; cx <= carCX + CELL_RADIUS; cx++) {
+          const bucket = cells.get(cx)?.get(cz)
           if (!bucket) continue
           for (const l of bucket) {
             const d = Math.hypot(l.pos.x - carX, l.pos.z - carZ)
