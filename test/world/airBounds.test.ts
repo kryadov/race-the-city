@@ -100,6 +100,29 @@ describe('confineAir', () => {
     expect(r.body.vz).toBe(10)
   })
 
+  it('clamps BOTH axes at the hard edge so a corner cannot stay out of bounds', () => {
+    const r = confineAir({ x: 1200, z: -1100, vx: 50, vz: -40, y: 100, vy: 0 }, air, 0.1)
+    expect(r.warn).toBe(true)
+    expect(Math.abs(r.body.x)).toBe(990)
+    expect(Math.abs(r.body.z)).toBe(990)
+    // A corner impact still leaves a non-zero slide along the wall.
+    expect(Math.hypot(r.body.vx, r.body.vz)).toBeGreaterThan(0)
+  })
+
+  it('redirects a head-on hard-edge hit into a tangential slide (never stops dead)', () => {
+    const r = confineAir({ x: 1200, z: 300, vx: 50, vz: 0, y: 100, vy: 0 }, air, 0.1)
+    expect(r.warn).toBe(true)
+    expect(r.body.x).toBe(990)
+    expect(r.body.vx).toBe(0)
+    expect(Math.hypot(r.body.vx, r.body.vz)).toBeGreaterThan(0)
+    expect(Math.abs(r.body.vz)).toBeGreaterThan(10)
+
+    const rz = confineAir({ x: 50, z: -1200, vx: 0, vz: -60, y: 100, vy: 0 }, air, 0.1)
+    expect(rz.body.z).toBe(-990)
+    expect(rz.body.vz).toBe(0)
+    expect(Math.hypot(rz.body.vx, rz.body.vz)).toBeGreaterThan(0)
+  })
+
   it('holds the ceiling and kills upward speed only', () => {
     const r = confineAir({ x: 0, z: 0, vx: 0, vz: 0, y: 400, vy: 10 }, air, 0.1)
     expect(r.body.y).toBe(370)

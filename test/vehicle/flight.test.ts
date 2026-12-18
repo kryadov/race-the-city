@@ -17,6 +17,7 @@ import {
 import { VEHICLES } from '../../src/vehicle/vehicles'
 import { SpatialGrid } from '../../src/physics/grid'
 import { FlatProvider } from '../../src/terrain/flat'
+import type { ElevationProvider } from '../../src/terrain/provider'
 import { airspaceFor } from '../../src/world/airBounds'
 
 const grid = new SpatialGrid([], 25)
@@ -84,7 +85,14 @@ describe('stepFlight — helicopter', () => {
       c = stepFlight(c, { ...noInput, throttle: 1 }, 0.1, grid, flat, VEHICLES.helicopter, 'helicopter', air)
     }
     expect(c.tumble).toBeLessThan(0)
-    expect(c.tumble).toBeGreaterThanOrEqual(-0.26)
+    expect(c.tumble).toBeGreaterThanOrEqual(-0.26 - 1e-9)
+  })
+
+  it('helicopter nose-down pitch caps at −0.26 rad', () => {
+    const fast = { ...createCar(), y: 50, vx: 48, vy: 0 }
+    const out = stepFlight(fast, noInput, 0.5, grid, flat, VEHICLES.helicopter, 'helicopter', air)
+    expect(out.tumble).toBeCloseTo(-0.26, 1)
+    expect(out.tumble!).toBeGreaterThanOrEqual(-0.26 - 1e-9)
   })
 })
 
@@ -97,6 +105,85 @@ describe('stepFlight — plane', () => {
     fast = stepFlight(fast, { ...noInput, throttle: 1, lift: 1 }, 0.2, grid, flat, VEHICLES.plane, 'plane', air)
     expect(fast.y).toBeGreaterThan(0)
     expect(fast.vy).toBeGreaterThan(0)
+  })
+
+  it('plane climbs nose-up with climb input while airborne', () => {
+    let c = { ...createCar(), y: 100, vx: 45, vy: 0 }
+    for (let i = 0; i < 20; i++) {
+      c = stepFlight(c, { ...noInput, lift: 1 }, 0.1, grid, flat, VEHICLES.plane, 'plane', air)
+    }
+    expect(c.tumble).toBeGreaterThan(0)
+    expect(c.tumble!).toBeLessThanOrEqual(0.35 + 1e-9)
+  })
+
+  it('plane holds speed and altitude at the hard edge under throttle (never stalls)', () => {
+    // Head-on into +x, throttle held: the wall must not zero total speed.
+    let c = { ...createCar(), x: 985, y: 100, heading: 0, vx: 45, vy: 0 }
+    for (let i = 0; i < 180; i++) {
+      c = stepFlight(c, { ...noInput, throttle: 1 }, 1 / 60, grid, flat, VEHICLES.plane, 'plane', air)
+      expect(Math.hypot(c.vx, c.vz)).toBeGreaterThan(1)
+      expect(c.x).toBeLessThanOrEqual(air.hardHalf + 1e-6)
+      expect(c.y).toBeGreaterThan(95)
+    }
+    // Same with steer held: it turns along the wall and stays in bounds.
+    let s = { ...createCar(), x: 985, y: 100, heading: 0, vx: 45, vy: 0 }
+    for (let i = 0; i < 180; i++) {
+      s = stepFlight(s, { ...noInput, throttle: 1, steer: 1, lift: 0.5 }, 1 / 60, grid, flat, VEHICLES.plane, 'plane', air)
+      expect(Math.hypot(s.vx, s.vz)).toBeGreaterThan(1)
+      expect(Math.abs(s.x)).toBeLessThanOrEqual(air.hardHalf + 1e-6)
+      expect(Math.abs(s.z)).toBeLessThanOrEqual(air.hardHalf + 1e-6)
+      expect(s.y).toBeGreaterThan(95)
+    }
+  })
+
+  it('ground taxi pinned at the hard edge keeps moving and can steer off the wall', () => {
+    let straight = { ...createCar(), x: air.hardHalf, y: 0, heading: 0 }
+    for (let i = 0; i < 120; i++) {
+      straight = stepFlight(straight, { ...noInput, throttle: 1 }, 1 / 60, grid, flat, VEHICLES.plane, 'plane', air)
+      expect(Math.hypot(straight.vx, straight.vz)).toBeGreaterThan(0)
+      expect(straight.x).toBeLessThanOrEqual(air.hardHalf + 1e-6)
+    }
+    expect(straight.y).toBeCloseTo(0)
+    let turned = { ...createCar(), x: air.hardHalf, y: 0, heading: 0 }
+    for (let i = 0; i < 360; i++) {
+      turned = stepFlight(turned, { ...noInput, throttle: 1, steer: 1, lift: -1 }, 1 / 60, grid, flat, VEHICLES.plane, 'plane', air)
+    }
+    expect(turned.heading).toBeGreaterThan(0.5)
+    expect(turned.x).toBeLessThan(air.hardHalf)
+  })
+
+  it('taxiing off a roof edge goes airborne instead of dropping to the street', () => {
+    const cliff: ElevationProvider = { heightAt: (x) => (x < 0 ? 30 : 0) }
+    // Just short of the edge at 20 m/s, taxi speed below lift.
+    const c = { ...createCar(), x: -1, z: 0, y: 30, heading: 0, vx: 20, vy: 0 }
+    const out = stepFlight(c, noInput, 0.1, grid, cliff, VEHICLES.plane, 'plane', air)
+    expect(out.x).toBeGreaterThan(0)
+    expect(out.y).toBeGreaterThan(29) // no 30 m snap to the street below
+  })
+
+  it('aircraft flying just under a deck/roof are not snapped up onto it', () => {
+    const deck: ElevationProvider = { heightAt: () => 10 }
+    // Plane 1.5 m below the deck, inside the car's 2 m roof/deck snap window.
+    let p = { ...createCar(), y: 8.5, vx: 30, vy: 0 }
+    p = stepFlight(p, noInput, 0.1, grid, deck, VEHICLES.plane, 'plane', air)
+    expect(p.y).toBeLessThan(9)
+    expect(p.y).toBeGreaterThan(7.5)
+    let d = { ...createCar(), y: 8.5, vx: 30, vy: 0 }
+    for (let i = 0; i < 10; i++) {
+      d = stepFlight(d, { ...noInput, lift: -1 }, 0.1, grid, deck, VEHICLES.plane, 'plane', air)
+      expect(d.y).toBeLessThan(8.6)
+    }
+    const h = stepFlight(
+      { ...createCar(), y: 8.5, vy: 0 },
+      noInput,
+      0.1,
+      grid,
+      deck,
+      VEHICLES.helicopter,
+      'helicopter',
+      air,
+    )
+    expect(h.y).toBeLessThan(9)
   })
 
   it('plane banks and turns with steer in the air', () => {

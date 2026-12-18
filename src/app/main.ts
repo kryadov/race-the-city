@@ -153,7 +153,7 @@ import { createCar, stepCar, type CarState, type CarInput } from '../vehicle/car
 import { stepFlight, flightSpawn } from '../vehicle/flight'
 import { Keyboard, hotkeyFor } from '../vehicle/input'
 import { VEHICLES, LEANS, HOVERS, HOVER_H, FLIES, thirstOf, type VehicleType } from '../vehicle/vehicles'
-import { isFlying, vehicleAfterPick, sessionPose } from './flightMode'
+import { isFlying, vehicleAfterPick, sessionPose, restoreAircraftY } from './flightMode'
 import { BEACON_RED, BEACON_BLUE } from '../vehicle/models/parts'
 import {
   buildVehicleMesh,
@@ -199,6 +199,8 @@ let odometer = 0 // metres driven, carried in the session
 // The start screen is up: a city drives itself as a backdrop, the player's
 // driving input is ignored, and the autopilot is forced on. Cleared on Play.
 let attract = true
+/** Set by the start-screen Continue button: only that load restores the saved vehicle/pose. */
+let continueLoad = false
 hud.setVisible(getHud())
 const keyboard = new Keyboard()
 const touch = createTouchControls(ui)
@@ -304,10 +306,18 @@ const chase = createChase(stage.scene)
 const chaseHud = createChaseHud(ui)
 const replay = createReplay()
 const replayControls = createReplayControls(ui, {
-  onRecordToggle: () => (replay.recording() ? replay.stopRec() : replay.startRec()),
+  onRecordToggle: () => {
+    if (isFlying(activeVehicleNow())) return // aircraft have no replay: never record
+    if (replay.recording()) replay.stopRec()
+    else replay.startRec()
+  },
   onPlay: () => replay.play(),
   onStopPlay: () => replay.stopPlay(),
 })
+/** The vehicle actually driven right now: the attract backdrop always drives a ground car. */
+function activeVehicleNow(): VehicleType {
+  return attract && isFlying(vehicle) ? 'car' : vehicle
+}
 trial.setEnabled(false) // mode starts 'free' (attract); a mode pick applies via applyMode
 trialHud.setVisible(false)
 excursion.setEnabled(false)
@@ -538,6 +548,11 @@ async function loadCity(query: string): Promise<void> {
   }
   loading_ = true
   const gen = ++cityGeneration // this load's id, to spot a stale live-weather result later
+  // Only the Continue button restores the saved session: an attract backdrop
+  // load (or a Play/city pick) must not overwrite the player's menu choice or
+  // drop the demo/backdrop at a saved pose.
+  const restoreSession = continueLoad
+  continueLoad = false
   if (errorDismiss) {
     clearTimeout(errorDismiss) // a fresh load supersedes any lingering failure notice
     errorDismiss = undefined
@@ -832,7 +847,7 @@ async function loadCity(query: string): Promise<void> {
     // restore the saved vehicle (legacy saves have no vehicle → car) before the
     // pose is settled, so the mesh and spawn rule match what is being restored.
     const sess = getSession()
-    const sessMatch = sess && sess.city === query ? sess : null
+    const sessMatch = restoreSession && sess && sess.city === query ? sess : null
     if (sessMatch) vehicle = sessMatch.vehicle ?? 'car'
     const flyingVehicle = isFlying(vehicle)
     // The attract backdrop always drives a ground car, even when the saved /
@@ -857,13 +872,21 @@ async function loadCity(query: string): Promise<void> {
     confineToBounds(car, bounds, 1 / 60) // a pose saved on a wider map lands inside the edge
     const spawnTerrain = provider.heightAt(car.x, car.z)
     const spawnRoof = roofAt(car.x, car.z)
-    const spawnSurface = Math.max(spawnTerrain, spawnRoof ?? -Infinity)
     if (flyingVehicle && !backing) {
       const kind = FLIES[vehicle]!
       if (sessMatch) {
-        // resume the saved altitude, clamped to the surface and the ceiling
+        // Resume the saved altitude, clamped to terrain and the ceiling; a
+        // roof/deck is only a floor when the save was at/above it, so an
+        // aircraft saved under an overpass is not lifted on top of it.
         const fallback = flightSpawn(kind, car.x, car.z, car.heading, spawnTerrain, spawnRoof).y
-        car.y = Math.min(airspace.ceilingY, Math.max(spawnSurface, sessMatch.y ?? fallback))
+        car.y = restoreAircraftY(
+          sessMatch.y,
+          fallback,
+          spawnTerrain,
+          spawnRoof,
+          airspace.ceilingY,
+          ROOF_SNAP,
+        )
         car.vy = sessMatch.vy ?? 0
       } else {
         const sp = freshAircraftSpawn(vehicle, car.x, car.z, car.heading)
@@ -987,9 +1010,16 @@ async function loadCity(query: string): Promise<void> {
         const dt = pause.paused() ? 0 : wallDt
         // The attract backdrop always drives a ground car, even when an aircraft
         // is recorded as the menu pick for the next Play.
-        const activeVehicle: VehicleType = attract && isFlying(vehicle) ? 'car' : vehicle
+        const activeVehicle: VehicleType = activeVehicleNow()
         const flying = isFlying(activeVehicle)
-        if (flying && replay.playing()) replay.stopPlay() // replay is a ground-car clip
+        // Replay is a ground-car feature: stop/ignore recording and hide the bar
+        // while an aircraft is in play (a recording button that captures nothing
+        // reads as broken).
+        if (flying) {
+          if (replay.playing()) replay.stopPlay()
+          if (replay.recording()) replay.stopRec()
+        }
+        replayControls.setVisible(!flying && !attract)
         const spec = VEHICLES[activeVehicle]
         const frozen = pause.paused() || attract || replay.playing() // no player driving here
         const kb = frozen ? { throttle: 0, steer: 0, brake: false, lift: 0 } : keyboard.read()
@@ -1842,6 +1872,7 @@ function selectVehicle(type: VehicleType): void {
     car.tumble = 0
     car.tumbleRate = 0
     if (replay.playing()) replay.stopPlay()
+    if (replay.recording()) replay.stopRec()
     const sp = spawnAircraftAt(vehicle, car.x, car.z, car.heading)
     car.x = sp.x
     car.z = sp.z
@@ -1933,6 +1964,7 @@ function startContinue(): void {
   const sess = getSession()
   if (!sess) return
   attract = false
+  continueLoad = true // this load restores the saved vehicle + pose
   menu.enterLoading() // backdrop stays up as a loading screen while the city comes in
   replayControls.setVisible(true)
   audio.resume()
@@ -1945,9 +1977,11 @@ function startContinue(): void {
 // real city from the menu (or resumes via Continue) whenever they want one.
 void loadCity(linkCity || DEMO_CITY)
 
-// persist the session (city + car pose) so a reload resumes in place
+// persist the session (city + car pose) so a reload resumes in place.
+// Never during the attract backdrop: the menu may have an aircraft picked while
+// the stage still drives a ground car, and that mismatched pose must not be saved.
 const saveSession = (): void => {
-  if (car && currentCity) {
+  if (car && currentCity && !attract) {
     setSession({
       city: currentCity,
       x: car.x,

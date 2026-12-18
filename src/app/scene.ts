@@ -195,6 +195,16 @@ export function hoverBob(clock: number, forward: number): number {
   return HOVER_BOB_AMP * Math.sin(clock * HOVER_BOB_RATE) * fade
 }
 
+/**
+ * Whether the hovercraft cosmetic layer (bob, hover clock and speed-based
+ * nose-down tilt) applies. `level` holds the body level for hovering, decks and
+ * airborne cars, but an aircraft flies level too and carries its own pitch
+ * (`tumble`) and bank — adding the hover tilt on top double-tilted it.
+ */
+export function usesHoverLook(level: boolean, flight: boolean): boolean {
+  return level && !flight
+}
+
 // Accumulated hover time, for the bob's sine. Advanced only while a hover vehicle is
 // in play (see syncCamera), off the frame dt — no wall clock (that would break resume).
 let hoverClock = 0
@@ -215,8 +225,10 @@ export function syncCamera(
   // and bobs by it here.
   const forward = car.vx * Math.cos(car.heading) + car.vz * Math.sin(car.heading)
   // A hover vehicle bobs at rest; advance its own clock only while one is in play.
-  if (level) hoverClock += dt
-  const bob = level ? hoverBob(hoverClock, forward) : 0
+  // Aircraft hold level too, but keep their own flight pitch and bank.
+  const hoverLook = usesHoverLook(level, flight)
+  if (hoverLook) hoverClock += dt
+  const bob = hoverLook ? hoverBob(hoverClock, forward) : 0
   stage.carMesh.position.set(car.x, car.y + bob, car.z)
 
   // Orient to the terrain: build a basis from the surface normal + heading so
@@ -242,7 +254,7 @@ export function syncCamera(
   if (tumble !== 0) stage.carMesh.quaternion.multiply(tumbleQuat.setFromAxisAngle(RIGHT_AXIS, tumble))
   // Hover craft leans nose-down into its travel — the same right-axis pitch as the
   // flip, but a small, speed-scaled one, and only for the floating vehicles.
-  if (level) stage.carMesh.quaternion.multiply(tumbleQuat.setFromAxisAngle(RIGHT_AXIS, hoverTilt(forward)))
+  if (hoverLook) stage.carMesh.quaternion.multiply(tumbleQuat.setFromAxisAngle(RIGHT_AXIS, hoverTilt(forward)))
 
   // Spin wheels by rolling distance (forward speed / radius), and point the
   // steered ones where the driver is asking. Both live on the same group: the

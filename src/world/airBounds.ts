@@ -12,6 +12,8 @@
  */
 export const AIR_SOFT_MARGIN = 90
 export const AIR_SOFT_PUSH = 22
+/** Fraction of a head-on impact's speed kept as a slide along the hard edge. */
+const AIR_WALL_SLIDE = 0.9
 
 export interface Airspace {
   /** Half-extent of the soft square (metres). */
@@ -46,8 +48,13 @@ const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v)
  * Confine an aircraft body to the airspace, returning a new body (the input is
  * never mutated) and whether it crossed into the soft band or beyond.
  *
- * Axis selection matches `rectBounds`: the dominant horizontal axis
- * (`|x| >= |z|` -> x) is the one confined.
+ * The soft push uses the dominant horizontal axis (`|x| >= |z|` -> x), like
+ * `rectBounds`. The hard edge clamps BOTH axes independently, so a corner can
+ * never leave one coordinate outside the square; the outward component along
+ * each clamped axis is zeroed and the tangential component kept. A head-on
+ * impact that would otherwise leave zero horizontal speed is redirected into a
+ * tangential slide along the wall (deterministic direction) so the aircraft
+ * never stops dead at the edge and stalls in mid-air.
  */
 export function confineAir(
   b: AirBody,
@@ -75,14 +82,39 @@ export function confineAir(
       if (onX) body.vx = outV - push * sign
       else body.vz = outV - push * sign
     }
-    if (cheb > air.hardHalf) {
-      if (onX) {
-        body.x = sign * air.hardHalf
-        if (body.vx * sign > 0) body.vx = 0
-      } else {
-        body.z = sign * air.hardHalf
-        if (body.vz * sign > 0) body.vz = 0
-      }
+  }
+
+  // Hard clamp each axis independently: at a corner both can be past the edge.
+  const preSpeed = Math.hypot(body.vx, body.vz)
+  let hardX = false
+  let hardZ = false
+  if (Math.abs(body.x) > air.hardHalf) {
+    hardX = true
+    warn = true
+    const sx = Math.sign(body.x) || 1
+    body.x = sx * air.hardHalf
+    if (body.vx * sx > 0) body.vx = 0
+  }
+  if (Math.abs(body.z) > air.hardHalf) {
+    hardZ = true
+    warn = true
+    const sz = Math.sign(body.z) || 1
+    body.z = sz * air.hardHalf
+    if (body.vz * sz > 0) body.vz = 0
+  }
+
+  // Never leave the aircraft stopped dead at the hard edge: a head-on hit
+  // zeroed its only velocity component, so slide it along the wall instead.
+  if ((hardX || hardZ) && preSpeed > 1e-6) {
+    const speedAfter = Math.hypot(body.vx, body.vz)
+    if (speedAfter < 1e-6) {
+      const slide = preSpeed * AIR_WALL_SLIDE
+      // Slide along the dominant axis's wall, heading toward the middle of the
+      // other axis when possible so a corner impact leaves the corner.
+      const other = onX ? body.z : body.x
+      const dir = other !== 0 ? -Math.sign(other) : 1
+      if (onX) body.vz = dir * slide
+      else body.vx = dir * slide
     }
   }
 

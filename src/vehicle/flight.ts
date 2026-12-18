@@ -28,6 +28,12 @@ export const GROUND_EPS = 0.05
 
 /** Wall graze keeps this much tangential speed (same as the car's WALL_SLIDE). */
 const WALL_SLIDE = 0.9
+/** Steepest ground slope a taxiing frame follows before it counts as a drop. */
+const MAX_TAXI_SLOPE = 0.6
+/** Minimum drop tolerance for stepping off a surface, in metres. */
+const MIN_TAXI_DROP = 0.25
+/** Ground-taxi steering authority while pinned against the hard edge. */
+const EDGE_TAXI_STEER = 0.35
 /** Vertical ease rates (1/s) for helicopter collective and plane pitch. */
 const HELI_VY_EASE = 4
 const PLANE_VY_EASE = 2.5
@@ -129,23 +135,56 @@ export function stepFlight(
   air: Airspace,
 ): CarState {
   const lift = input.lift ?? 0
+  const prevSpeed = Math.hypot(car.vx, car.vz)
   const result =
     kind === 'helicopter'
       ? stepHeli(car, input, lift, dt, grid, provider, spec)
-      : stepPlane(car, input, lift, dt, grid, provider, spec)
+      : stepPlane(car, input, lift, dt, grid, provider, spec, air)
 
   const confined = confineAir(
     { x: result.x, z: result.z, vx: result.vx, vz: result.vz, y: result.y, vy: result.vy },
     air,
     dt,
   ).body
+
+  // At the hard edge confineAir keeps only the tangential component. Lateral
+  // grip in stepPlane would bleed that slide away frame by frame (heading is
+  // still nose-out), dropping the plane below lift speed so it stalls at the
+  // wall. Hold the arrival speed on the confined direction: it glides along the
+  // edge and keeps steering authority until it turns inward. If the edge ate no
+  // speed (turning away already), leave it untouched.
+  let vx = confined.vx
+  let vz = confined.vz
+  const hardX = result.x !== confined.x
+  const hardZ = result.z !== confined.z
+  if ((hardX || hardZ) && prevSpeed > 1e-6) {
+    const after = Math.hypot(vx, vz)
+    if (after > 1e-6 && after < prevSpeed) {
+      const k = prevSpeed / after
+      vx *= k
+      vz *= k
+    } else if (after <= 1e-6) {
+      // Defensive: a boundary must never hand back zero horizontal speed. Slide
+      // along the clamped axis toward the middle of the other axis.
+      if (hardX && !hardZ) {
+        vz = (confined.z !== 0 ? -Math.sign(confined.z) : 1) * prevSpeed
+      } else if (hardZ && !hardX) {
+        vx = (confined.x !== 0 ? -Math.sign(confined.x) : 1) * prevSpeed
+      } else if (Math.abs(confined.x) >= Math.abs(confined.z)) {
+        vz = (confined.z !== 0 ? -Math.sign(confined.z) : 1) * prevSpeed
+      } else {
+        vx = (confined.x !== 0 ? -Math.sign(confined.x) : 1) * prevSpeed
+      }
+    }
+  }
+
   return {
     ...result,
     x: confined.x,
     z: confined.z,
     y: confined.y,
-    vx: confined.vx,
-    vz: confined.vz,
+    vx,
+    vz,
     vy: confined.vy,
     tumbleRate: 0,
   }
@@ -196,7 +235,9 @@ function stepHeli(
   const target = lift * (lift >= 0 ? HELI_CLIMB_RATE : HELI_DESCENT_RATE)
   let y = car.y
   let vy = car.vy
-  const onSurface = y <= surfaceY + GROUND_EPS
+  // Resting on this surface, not merely below it (a roof or deck overhead is
+  // not the ground, and must not pull the helicopter up onto it).
+  const onSurface = Math.abs(y - surfaceY) <= GROUND_EPS
   if (onSurface && target <= 0) {
     y = surfaceY
     vy = 0
@@ -204,7 +245,7 @@ function stepHeli(
     if (onSurface) y = surfaceY
     vy += (target - vy) * (1 - Math.exp(-HELI_VY_EASE * dt))
     y += vy * dt
-    if (y <= surfaceY) {
+    if (y <= surfaceY && car.y >= surfaceY - GROUND_EPS) {
       // Landing is always accepted: the descent rate never exceeds the limit.
       y = surfaceY
       vy = 0
@@ -234,6 +275,7 @@ function stepPlane(
   grid: SpatialGrid,
   provider: ElevationProvider,
   spec: VehicleSpec,
+  air: Airspace,
 ): CarState {
   const fx0 = Math.cos(car.heading)
   const fz0 = Math.sin(car.heading)
@@ -241,14 +283,25 @@ function stepPlane(
   const groundHere = provider.heightAt(car.x, car.z)
   // A positive vy at the surface is a bounce still lifting off, not a second
   // grounding: keep it in the air phase so the kick is not zeroed next frame.
-  const wasGrounded = car.y <= groundHere + GROUND_EPS && car.vy <= 0
+  // Also require the surface to be at the aircraft's altitude, not metres above
+  // it: a bridge deck/roof whose snap window covers a plane flying under it is
+  // not ground, and must never hoist it upward.
+  const wasGrounded =
+    car.y >= groundHere - GROUND_EPS && car.y <= groundHere + GROUND_EPS && car.vy <= 0
 
   let heading: number
   if (wasGrounded) {
     // Ground taxi: steer scaled by speed (reversed when backing), grip like a car.
+    // At the hard edge the wall eats forward speed, so a plane pinned nose-out
+    // with throttle held would otherwise keep zero steering authority and never
+    // turn along the wall; give it a little taxi steering there.
+    const atHardEdge =
+      Math.abs(car.x) >= air.hardHalf - 1e-6 || Math.abs(car.z) >= air.hardHalf - 1e-6
     const speedFactor = Math.min(1, Math.abs(vFwd0) / spec.turnSpeedRef)
+    const authority =
+      atHardEdge && input.throttle !== 0 ? Math.max(speedFactor, EDGE_TAXI_STEER) : speedFactor
     const dir = vFwd0 < 0 ? -1 : 1
-    heading = car.heading + input.steer * spec.turnRate * speedFactor * dir * dt
+    heading = car.heading + input.steer * spec.turnRate * authority * dir * dt
   } else {
     // Air phase: steering authority scales with speed, velocity turns with heading.
     const speed0 = Math.hypot(car.vx, car.vz)
@@ -293,7 +346,13 @@ function stepPlane(
   let tumble = car.tumble ?? 0
   let airborne = !wasGrounded
 
-  if (wasGrounded) {
+  // Taxiing off a roof or bridge edge: the surface under the new spot drops far
+  // more than a slope could in one frame. Snap down to it and the plane
+  // teleports the whole height; treat it as leaving the surface and let the air
+  // phase carry the drop instead.
+  const stepDist = Math.hypot(moved.x - car.x, moved.z - car.z)
+  const maxStepDrop = Math.max(MIN_TAXI_DROP, stepDist * MAX_TAXI_SLOPE)
+  if (wasGrounded && surfaceY >= car.y - maxStepDrop) {
     const vfNow = moved.vx * fx + moved.vz * fz
     if (vfNow >= PLANE_LIFT_SPEED && lift >= 0) {
       // Lift off: a kick of at least 2 m/s, stronger with climb input.
@@ -306,11 +365,15 @@ function stepPlane(
       airborne = false
     }
   } else {
+    airborne = true
     let target = lift >= 0 ? lift * PLANE_CLIMB_RATE : lift * PLANE_DESCENT_RATE
     if (spd < PLANE_LIFT_SPEED * 0.75) target = Math.min(target, STALL_SINK)
     vy += (target - vy) * (1 - Math.exp(-PLANE_VY_EASE * dt))
     y = car.y + vy * dt
-    if (y <= surfaceY) {
+    // Only land on a surface that was at or below where we came from: an
+    // elevated deck/roof overhead is not ground to snap up onto.
+    const fromAbove = car.y >= surfaceY - GROUND_EPS
+    if (fromAbove && y <= surfaceY) {
       if (vy >= -PLANE_LAND_MAX_VY) {
         y = surfaceY
         vy = 0

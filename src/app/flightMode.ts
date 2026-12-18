@@ -35,3 +35,23 @@ export function sessionPose(vehicle: VehicleType, car: CarState): { y?: number; 
 export function menuModeLocks(vehicle: VehicleType): boolean {
   return isFlying(vehicle)
 }
+
+/**
+ * Clamp a restored aircraft altitude into the city's airspace. Terrain is
+ * always a floor and the ceiling a hard cap; a roof/bridge deck only acts as a
+ * floor when the saved altitude was at or near it (so an aircraft saved flying
+ * under an overpass keeps its altitude instead of popping onto the deck). With
+ * no saved altitude, the fresh-spawn fallback is used.
+ */
+export function restoreAircraftY(
+  savedY: number | undefined,
+  fallbackY: number,
+  terrainY: number,
+  roofY: number | null,
+  ceilingY: number,
+  roofSnap: number,
+): number {
+  const y = savedY ?? fallbackY
+  const roofFloor = roofY !== null && y >= roofY - roofSnap ? roofY : -Infinity
+  return Math.min(ceilingY, Math.max(terrainY, roofFloor, y))
+}

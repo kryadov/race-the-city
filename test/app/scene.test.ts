@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { hoverTilt, hoverBob, flightCamScale } from '../../src/app/scene'
+import { hoverTilt, hoverBob, flightCamScale, usesHoverLook } from '../../src/app/scene'
 
 describe('hoverTilt', () => {
   it('is level at a standstill', () => {
@@ -44,6 +44,15 @@ describe('hoverBob', () => {
     expect(still).toBeGreaterThan(moving)
     expect(hoverBob(peakT, 4)).toBeCloseTo(0)
     expect(hoverBob(peakT, 8)).toBe(0) // clamped, never negative fade
+  })
+})
+
+describe('usesHoverLook', () => {
+  it('applies hovercraft bob/tilt only to level non-flight bodies', () => {
+    expect(usesHoverLook(true, false)).toBe(true) // hovercraft, a jumping/deck car
+    expect(usesHoverLook(true, true)).toBe(false) // aircraft: own tumble/bank only
+    expect(usesHoverLook(false, false)).toBe(false)
+    expect(usesHoverLook(false, true)).toBe(false)
   })
 })
 

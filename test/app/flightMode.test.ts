@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isFlying, vehicleAfterPick, sessionPose, menuModeLocks } from '../../src/app/flightMode'
+import { isFlying, vehicleAfterPick, sessionPose, menuModeLocks, restoreAircraftY } from '../../src/app/flightMode'
 import { createCar } from '../../src/vehicle/car'
 
 describe('flight mode helpers', () => {
@@ -32,5 +32,16 @@ describe('flight mode helpers', () => {
   it('session pose omits zero vertical speed', () => {
     const c = { ...createCar(), y: 40, vy: 0 }
     expect(sessionPose('helicopter', c)).toEqual({ y: 40 })
+  })
+
+  it('restored altitude keeps an aircraft under an overpass off the deck', () => {
+    // Saved flying 5 m above terrain, while a bridge deck sits 20 m overhead.
+    expect(restoreAircraftY(15, 90, 10, 30, 370, 2)).toBe(15)
+    // Saved at/above the deck snaps onto it, never below terrain, capped at ceiling.
+    expect(restoreAircraftY(31, 90, 10, 30, 370, 2)).toBe(31)
+    expect(restoreAircraftY(29, 90, 10, 30, 370, 2)).toBe(30)
+    expect(restoreAircraftY(5, 90, 10, null, 370, 2)).toBe(10)
+    expect(restoreAircraftY(500, 90, 10, 30, 370, 2)).toBe(370)
+    expect(restoreAircraftY(undefined, 90, 10, 30, 370, 2)).toBe(90)
   })
 })
