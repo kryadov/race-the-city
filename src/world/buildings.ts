@@ -6,6 +6,7 @@ import { facadeUVs, storeysIn } from './facadeUv'
 import { buildEntrances } from './entrances'
 import { snowed } from './ground'
 import { tileKeyOfPoints } from './tile'
+import type { RoofInfo } from './roofClutter'
 import { pointInPolygon } from '../physics/collide'
 
 // A tight range of warm stones. Neighbours should read apart without the street
@@ -316,12 +317,20 @@ export function buildBuildings(
   buildings: Building[],
   provider: ElevationProvider,
   snow = 0,
-): { mesh: THREE.Object3D; footprints: Vec2[][]; tops: number[]; facades: FacadeMaterials } {
+): {
+  mesh: THREE.Object3D
+  footprints: Vec2[][]
+  tops: number[]
+  roofs: RoofInfo[]
+  facades: FacadeMaterials
+} {
   const group = new THREE.Group()
   const footprints: Vec2[][] = []
   // The absolute height of each roof, parallel to `footprints`: what the physics
   // needs to tell a car flying over a bungalow from one flying into a tower.
   const tops: number[] = []
+  // Per-roof metadata for rooftop clutter, parallel to footprints/tops.
+  const roofs: RoofInfo[] = []
   const rng = makeRng(RNG_SEED)
   const wall = new THREE.Color()
   const roof = new THREE.Color()
@@ -377,6 +386,7 @@ export function buildBuildings(
     geo.dispose() // its vertices live in the batch now
     footprints.push(b.footprint)
     tops.push(max + b.height)
+    roofs.push({ footprint: b.footprint, top: max + b.height, height: b.height, kind: b.kind })
   }
 
   for (const { kind, batch } of batches.values()) {
@@ -392,7 +402,7 @@ export function buildBuildings(
   const shopfronts = buildShopfronts(buildings, provider)
   if (shopfronts) group.add(shopfronts)
 
-  return { mesh: group, footprints, tops, facades }
+  return { mesh: group, footprints, tops, roofs, facades }
 }
 
 /** Lowest and highest terrain height sampled at a footprint's vertices. */

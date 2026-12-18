@@ -1,11 +1,10 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import type { Vec2 } from '../geo/types'
+import type { BuildingKind, Vec2 } from '../geo/types'
 import { pointInPolygon } from '../physics/collide'
-import { tileIndex } from './tile'
 
-/** The four kinds of rooftop clutter: AC condenser, vent pipe, chimney, TV mast. */
-export type RoofPropKind = 'ac' | 'vent' | 'chimney' | 'antenna'
+/** The six kinds of rooftop clutter. Brick chimneys belong to houses only. */
+export type RoofPropKind = 'ac' | 'vent' | 'chimney' | 'antenna' | 'skylight' | 'beacon'
 
 /** One placed rooftop object: local metres, sitting on the roof at `y`. */
 export interface RoofPropSpot {
@@ -17,16 +16,117 @@ export interface RoofPropSpot {
   scale: number
 }
 
-export const MAX_ROOF_PROPS = 4000
-export const MAX_PER_ROOF = 4
-export const MIN_ROOF_AREA = 36
+/** A flat roof handed over by `buildBuildings`, parallel to footprints/tops. */
+export interface RoofInfo {
+  footprint: Vec2[]
+  top: number
+  height: number
+  kind: BuildingKind
+}
 
-const KINDS: readonly RoofPropKind[] = ['ac', 'vent', 'chimney', 'antenna']
-const EDGE_MARGIN = 0.7 // metres kept clear of every roof edge
-const MIN_SPACING = 1.4 // metres between two props on the same roof
-const MIN_ROOF_SPAN = 2.5 // narrowest bbox axis a roof needs to host anything
-const ATTEMPTS_PER_SPOT = 24 // bounded rejection sampling per requested spot
+/** Handle returned by `buildRoofClutter` — its group, prop count and night hook. */
+export interface RoofClutter {
+  object: THREE.Group
+  setNight(night: number): void
+  count: number
+}
+
+export const MAX_ROOF_PROPS = 3000
+export const MAX_PER_ROOF = 6
+export const MIN_ROOF_AREA = 20
+/** Base clear strip kept inside every roof edge, before the prop's own radius. */
+export const EDGE_INSET = 1.2
+/** Roof height from which an office tower earns an antenna beacon. */
+export const BEACON_MIN_HEIGHT = 35
+/** Tallest a house may be and still carry a traditional brick chimney. */
+export const CHIMNEY_MAX_HEIGHT = 14
+/** Emissive intensities at full night. */
+export const SKYLIGHT_NIGHT_GLOW = 1.5
+export const BEACON_NIGHT_GLOW = 2.2
+
+const KINDS: readonly RoofPropKind[] = ['ac', 'vent', 'chimney', 'antenna', 'skylight', 'beacon']
 const TAU = Math.PI * 2
+const POS_JITTER = 0.15 // metres: small deterministic nudge, never a splat
+const ROT_JITTER = 0.08 // radians: small deterministic yaw variation
+const MIN_SEPARATION_PAD = 0.35 // metres clear between two prop footprints
+
+/** Approximate footprint radius of each model, for edge clearance and separation. */
+const PROP_RADIUS: Record<RoofPropKind, number> = {
+  ac: 0.65,
+  vent: 0.28,
+  chimney: 0.4,
+  antenna: 0.5,
+  skylight: 0.65,
+  beacon: 0.15,
+}
+
+export type RoofLayout = 'house' | 'rows' | 'grid' | 'symmetrical'
+
+/** Type-aware profile: which props a roof may carry, how many, and how they line up. */
+export interface RoofProfile {
+  allowed: RoofPropKind[]
+  targetCount: number
+  maxCount: number
+  layout: RoofLayout
+}
+
+/**
+ * Choose the research-based rooftop profile for a building class, height and
+ * roof area. Pure and deterministic so tests and callers can inspect it.
+ */
+export function roofProfile(kind: BuildingKind, height: number, area: number): RoofProfile {
+  switch (kind) {
+    case 'house': {
+      const allowed: RoofPropKind[] =
+        height < CHIMNEY_MAX_HEIGHT ? ['chimney', 'vent', 'skylight'] : ['vent', 'skylight']
+      return { allowed, targetCount: area >= 60 ? 2 : 1, maxCount: 2, layout: 'house' }
+    }
+    case 'apartments':
+      return {
+        allowed: ['vent', 'skylight', 'ac'],
+        targetCount: area < 60 ? 1 : area < 220 ? 2 : 3,
+        maxCount: 3,
+        layout: 'rows',
+      }
+    case 'retail':
+      return {
+        allowed: ['ac', 'skylight', 'vent'],
+        targetCount: area < 80 ? 2 : area < 350 ? 3 : area < 1000 ? 4 : 5,
+        maxCount: 5,
+        layout: 'rows',
+      }
+    case 'office': {
+      const tall = height >= BEACON_MIN_HEIGHT
+      const allowed: RoofPropKind[] = tall
+        ? ['ac', 'vent', 'antenna', 'beacon']
+        : ['ac', 'vent', 'antenna']
+      const targetCount = tall
+        ? 5
+        : area < 100
+          ? 2
+          : area < 450
+            ? 3
+            : area < 1500
+              ? 4
+              : 5
+      return { allowed, targetCount, maxCount: 5, layout: 'grid' }
+    }
+    case 'industrial':
+      return {
+        allowed: ['skylight', 'vent'],
+        targetCount: area < 80 ? 2 : area < 300 ? 3 : area < 900 ? 4 : area < 2000 ? 5 : 6,
+        maxCount: 6,
+        layout: 'rows',
+      }
+    case 'civic':
+      return {
+        allowed: ['vent', 'skylight', 'ac'],
+        targetCount: area < 60 ? 1 : area < 220 ? 2 : area < 700 ? 3 : 4,
+        maxCount: 4,
+        layout: 'symmetrical',
+      }
+  }
+}
 
 /** Deterministic PRNG (mulberry32), so a roof always dresses the same on reload. */
 function makeRng(seed: number): () => number {
@@ -39,18 +139,15 @@ function makeRng(seed: number): () => number {
   }
 }
 
-/**
- * Seed hashes the footprint's coordinates only. Roof height is deliberately left
- * out: `y` is just added to every spot, so changing elevation shifts the layout
- * vertically without reshuffling which props a roof gets.
- */
-function seedFromFootprint(ring: Vec2[]): number {
+/** Seed hashes the footprint's coordinates and roof top: stable across reloads. */
+function seedFromRoof(roof: RoofInfo): number {
   let h = 0x7f4a7c15
-  for (const p of ring) {
+  for (const p of roof.footprint) {
     h = Math.imul(h ^ Math.round(p.x * 100), 0x9e3779b1)
     h = Math.imul(h ^ Math.round(p.z * 100), 0x85ebca6b)
     h ^= h >>> 13
   }
+  h = Math.imul(h ^ Math.round(roof.top * 100), 0xc2b2ae35)
   return h >>> 0
 }
 
@@ -61,6 +158,31 @@ function polygonArea(ring: Vec2[]): number {
     sum += ring[j].x * ring[i].z - ring[i].x * ring[j].z
   }
   return Math.abs(sum) / 2
+}
+
+/** Signed area and centroid of a simple polygon. */
+function polygonCentroid(ring: Vec2[]): Vec2 {
+  let cross = 0
+  let cx = 0
+  let cz = 0
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[j]
+    const b = ring[i]
+    const c = a.x * b.z - b.x * a.z
+    cross += c
+    cx += (a.x + b.x) * c
+    cz += (a.z + b.z) * c
+  }
+  if (Math.abs(cross) < 1e-9) {
+    let sx = 0
+    let sz = 0
+    for (const p of ring) {
+      sx += p.x
+      sz += p.z
+    }
+    return { x: sx / ring.length, z: sz / ring.length }
+  }
+  return { x: cx / (3 * cross), z: cz / (3 * cross) }
 }
 
 /** Distance from a point to the nearest polygon edge segment (metres). */
@@ -82,66 +204,352 @@ function distToEdges(x: number, z: number, ring: Vec2[]): number {
   return best
 }
 
+/** Oriented local frame built from the footprint's longest edge. */
+interface Frame {
+  ux: number
+  uz: number
+  vx: number
+  vz: number
+  ox: number
+  oz: number
+  halfU: number
+  halfV: number
+  /** Building long-axis yaw in [0, π). */
+  angle: number
+  point(a: number, b: number): Vec2
+}
+
+function makeFrame(ring: Vec2[]): Frame {
+  let bestLen2 = -1
+  let ux = 1
+  let uz = 0
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i]
+    const b = ring[(i + 1) % ring.length]
+    const dx = b.x - a.x
+    const dz = b.z - a.z
+    const len2 = dx * dx + dz * dz
+    if (len2 > bestLen2) {
+      bestLen2 = len2
+      ux = dx
+      uz = dz
+    }
+  }
+  const len = Math.sqrt(bestLen2) || 1
+  ux /= len
+  uz /= len
+  // Canonical direction so ring winding can't flip the layout.
+  if (ux < -1e-9 || (Math.abs(ux) <= 1e-9 && uz < 0)) {
+    ux = -ux
+    uz = -uz
+  }
+  const vx = -uz
+  const vz = ux
+
+  let uMin = Infinity
+  let uMax = -Infinity
+  let vMin = Infinity
+  let vMax = -Infinity
+  for (const p of ring) {
+    const a = p.x * ux + p.z * uz
+    const b = p.x * vx + p.z * vz
+    if (a < uMin) uMin = a
+    if (a > uMax) uMax = a
+    if (b < vMin) vMin = b
+    if (b > vMax) vMax = b
+  }
+  const centreU = (uMin + uMax) / 2
+  const centreV = (vMin + vMax) / 2
+  const ox = ux * centreU + vx * centreV
+  const oz = uz * centreU + vz * centreV
+
+  let angle = Math.atan2(-uz, ux)
+  angle = ((angle % TAU) + TAU) % TAU
+  if (angle >= Math.PI) angle -= Math.PI
+
+  return {
+    ux,
+    uz,
+    vx,
+    vz,
+    ox,
+    oz,
+    halfU: (uMax - uMin) / 2,
+    halfV: (vMax - vMin) / 2,
+    angle,
+    point: (a, b) => ({ x: ox + ux * a + vx * b, z: oz + uz * a + vz * b }),
+  }
+}
+
+interface LocalPoint {
+  a: number
+  b: number
+}
+
 /**
- * Pure, deterministic rooftop layout for one building footprint.
- *
- * Skips roofs below MIN_ROOF_AREA or too narrow to hold anything with clearance,
- * budgets 1 prop under 120 m², 2 under 300 m² and 2–4 above, then places them by
- * bounded rejection sampling: inside the polygon, ≥ EDGE_MARGIN from every edge,
- * ≥ MIN_SPACING apart. Deterministic for the same footprint and roof height.
+ * Structured local slots in the oriented frame. Capped to a small grid around
+ * the centre so layout work is bounded no matter how huge the footprint is.
  */
-export function roofPropSpots(footprint: Vec2[], roofY: number): RoofPropSpot[] {
-  if (footprint.length < 3) return []
-  const area = polygonArea(footprint)
+function gridCandidates(
+  frame: Frame,
+  stepU: number,
+  stepV: number,
+  order: 'rows' | 'radial',
+): LocalPoint[] {
+  const maxI = Math.min(8, Math.ceil(frame.halfU / stepU) + 1)
+  const maxJ = Math.min(8, Math.ceil(frame.halfV / stepV) + 1)
+  const pts: LocalPoint[] = []
+  for (let i = -maxI; i <= maxI; i++) {
+    for (let j = -maxJ; j <= maxJ; j++) {
+      pts.push({ a: i * stepU, b: j * stepV })
+    }
+  }
+  if (order === 'radial') {
+    pts.sort(
+      (p, q) =>
+        p.a * p.a + p.b * p.b - (q.a * q.a + q.b * q.b) ||
+        Math.abs(p.b) - Math.abs(q.b) ||
+        Math.abs(p.a) - Math.abs(q.a) ||
+        p.b - q.b ||
+        p.a - q.a,
+    )
+  } else {
+    pts.sort(
+      (p, q) =>
+        Math.abs(p.b) - Math.abs(q.b) ||
+        Math.abs(p.a) - Math.abs(q.a) ||
+        p.b - q.b ||
+        p.a - q.a,
+    )
+  }
+  return pts
+}
+
+/** AC/RTU service-row slots: centred columns along the long axis, near one long edge first. */
+function serviceRowCandidates(frame: Frame, kind: RoofPropKind, side: number, step: number): LocalPoint[] {
+  const margin = EDGE_INSET + PROP_RADIUS[kind] + POS_JITTER
+  const serviceB = Math.max(0, frame.halfV - margin - 0.25)
+  const rows: number[] = []
+  const pushRow = (b: number): void => {
+    if (!rows.some((r) => Math.abs(r - b) < 0.05)) rows.push(b)
+  }
+  if (serviceB > 0.6) pushRow(side * serviceB)
+  pushRow(0)
+  if (serviceB > 0.6) {
+    pushRow(-side * serviceB)
+    pushRow(side * serviceB * 0.5)
+    pushRow(-side * serviceB * 0.5)
+  }
+  const maxJ = Math.min(8, Math.ceil(frame.halfV / step) + 1)
+  for (let k = 1; k <= maxJ; k++) {
+    pushRow(k * step)
+    pushRow(-k * step)
+  }
+  const maxI = Math.min(8, Math.ceil(frame.halfU / step) + 1)
+  const cols: number[] = [0]
+  for (let k = 1; k <= maxI; k++) cols.push(-k * step, k * step)
+  const pts: LocalPoint[] = []
+  for (const b of rows) {
+    for (const a of cols) pts.push({ a, b })
+  }
+  return pts
+}
+
+function candidatesFor(
+  prop: RoofPropKind,
+  roofKind: BuildingKind,
+  frame: Frame,
+  side: number,
+): LocalPoint[] {
+  switch (prop) {
+    case 'ac':
+      if (roofKind === 'retail' || roofKind === 'apartments') {
+        return serviceRowCandidates(frame, 'ac', side, 2.4)
+      }
+      return gridCandidates(frame, 2.4, 2.4, 'rows')
+    case 'vent':
+      return gridCandidates(frame, 2.8, 2.8, 'rows')
+    case 'chimney':
+      return gridCandidates(frame, 2.4, 2.4, 'radial')
+    case 'antenna':
+      return gridCandidates(frame, 2.4, 2.4, 'radial')
+    case 'skylight':
+      return gridCandidates(frame, 2.4, 2.4, 'rows')
+    case 'beacon':
+      return []
+  }
+}
+
+/** The deterministic kind sequence a roof's profile asks for. */
+function planFor(roof: RoofInfo, profile: RoofProfile, rng: () => number): RoofPropKind[] {
+  const target = Math.min(profile.targetCount, MAX_PER_ROOF)
+  const kind = roof.kind
+  if (kind === 'house') {
+    if (roof.height < CHIMNEY_MAX_HEIGHT) {
+      return target >= 2 ? ['chimney', rng() < 0.5 ? 'vent' : 'skylight'] : ['chimney']
+    }
+    if (target >= 2) return ['vent', 'skylight']
+    return [rng() < 0.5 ? 'vent' : 'skylight']
+  }
+  if (kind === 'apartments') {
+    return target >= 3 ? ['vent', 'skylight', 'ac'] : target >= 2 ? ['vent', 'skylight'] : ['vent']
+  }
+  if (kind === 'retail') {
+    if (target >= 5) return ['ac', 'ac', 'ac', 'skylight', 'vent']
+    if (target === 4) return ['ac', 'ac', 'skylight', 'vent']
+    if (target === 3) return ['ac', 'ac', 'skylight']
+    return ['ac', 'skylight']
+  }
+  if (kind === 'office') {
+    if (roof.height >= BEACON_MIN_HEIGHT) return ['antenna', 'beacon', 'ac', 'ac', 'vent']
+    if (target >= 5) return ['antenna', 'ac', 'ac', 'ac', 'vent']
+    if (target === 4) return ['antenna', 'ac', 'ac', 'vent']
+    if (target === 3) return ['ac', 'ac', 'vent']
+    return ['ac', 'ac']
+  }
+  if (kind === 'industrial') {
+    if (target >= 6) return ['skylight', 'skylight', 'skylight', 'vent', 'vent', 'vent']
+    if (target === 5) return ['skylight', 'skylight', 'skylight', 'vent', 'vent']
+    if (target === 4) return ['skylight', 'skylight', 'vent', 'vent']
+    if (target === 3) return ['skylight', 'skylight', 'vent']
+    return ['skylight', 'vent']
+  }
+  // civic: sparse, symmetrical vents with a skylight / modest AC on larger roofs.
+  if (target >= 4) return ['vent', 'vent', 'skylight', 'ac']
+  if (target === 3) return ['vent', 'vent', 'skylight']
+  if (target === 2) return ['vent', 'vent']
+  return ['vent']
+}
+
+function tooClose(x: number, z: number, kind: RoofPropKind, placed: RoofPropSpot[]): boolean {
+  const r = PROP_RADIUS[kind]
+  for (const s of placed) {
+    if (s.kind === 'beacon') continue // sits on the antenna tip, same spot by design
+    const min = r + PROP_RADIUS[s.kind] + MIN_SEPARATION_PAD
+    if (Math.hypot(s.x - x, s.z - z) < min) return true
+  }
+  return false
+}
+
+/** Best strictly-interior point near the centre, used when a roof is too tight for the grid. */
+function findInteriorPoint(ring: Vec2[], frame: Frame): { x: number; z: number; dist: number } | null {
+  let best: { x: number; z: number; dist: number } | null = null
+  const consider = (x: number, z: number): void => {
+    if (!pointInPolygon(x, z, ring)) return
+    const d = distToEdges(x, z, ring)
+    if (!best || d > best.dist) best = { x, z, dist: d }
+  }
+  const c = polygonCentroid(ring)
+  consider(c.x, c.z)
+  const centre = frame.point(0, 0)
+  consider(centre.x, centre.z)
+  const N = 14
+  for (let i = 0; i <= N; i++) {
+    const a = -frame.halfU + (2 * frame.halfU * i) / N
+    for (let j = 0; j <= N; j++) {
+      const b = -frame.halfV + (2 * frame.halfV * j) / N
+      const p = frame.point(a, b)
+      consider(p.x, p.z)
+    }
+  }
+  return best
+}
+
+function normalizeAngle(a: number): number {
+  let r = a % TAU
+  if (r < 0) r += TAU
+  return r
+}
+
+/**
+ * Pure, deterministic, type-aware rooftop layout for one building.
+ *
+ * The frame is aligned to the footprint's longest edge; a regular slot grid is
+ * filtered to points inside the polygon with `EDGE_INSET + prop radius` clear of
+ * every edge, then each profile kind takes the next free slot so units line up
+ * in rows/columns rather than scattering. Every roof of at least MIN_ROOF_AREA
+ * gets at least one low-profile prop, falling back to an interior vent if no
+ * grid slot fits.
+ */
+export function roofPropSpots(roof: RoofInfo): RoofPropSpot[] {
+  const ring = roof.footprint
+  if (ring.length < 3) return []
+  const area = polygonArea(ring)
   if (area < MIN_ROOF_AREA) return []
 
-  let minX = Infinity
-  let maxX = -Infinity
-  let minZ = Infinity
-  let maxZ = -Infinity
-  for (const p of footprint) {
-    if (p.x < minX) minX = p.x
-    if (p.x > maxX) maxX = p.x
-    if (p.z < minZ) minZ = p.z
-    if (p.z > maxZ) maxZ = p.z
-  }
-  const w = maxX - minX
-  const d = maxZ - minZ
-  if (w < MIN_ROOF_SPAN || d < MIN_ROOF_SPAN) return []
-
-  const rng = makeRng(seedFromFootprint(footprint))
-  const budget = Math.min(
-    MAX_PER_ROOF,
-    area < 120 ? 1 : area < 300 ? 2 : 2 + Math.floor(rng() * (MAX_PER_ROOF - 1)),
-  )
+  const rng = makeRng(seedFromRoof(roof))
+  const profile = roofProfile(roof.kind, roof.height, area)
+  const frame = makeFrame(ring)
+  const plan = planFor(roof, profile, rng)
+  const side = rng() < 0.5 ? 1 : -1
   const spots: RoofPropSpot[] = []
-  const maxAttempts = budget * ATTEMPTS_PER_SPOT
-  for (let attempt = 0; attempt < maxAttempts && spots.length < budget; attempt++) {
-    const x = minX + rng() * w
-    const z = minZ + rng() * d
-    if (!pointInPolygon(x, z, footprint)) continue
-    if (distToEdges(x, z, footprint) < EDGE_MARGIN) continue
-    let tooClose = false
-    for (const s of spots) {
-      if (Math.hypot(s.x - x, s.z - z) < MIN_SPACING) {
-        tooClose = true
-        break
+  let antennaSpot: RoofPropSpot | null = null
+
+  for (const propKind of plan) {
+    if (spots.length >= MAX_PER_ROOF) break
+    if (propKind === 'beacon') {
+      if (antennaSpot) {
+        spots.push({ ...antennaSpot, kind: 'beacon' })
       }
+      continue
     }
-    if (tooClose) continue
-    const kind = KINDS[Math.floor(rng() * KINDS.length)]
-    const rot = rng() * TAU
-    const scale = 0.85 + rng() * 0.3
-    spots.push({ kind, x, z, y: roofY, rot, scale })
+    const margin = EDGE_INSET + PROP_RADIUS[propKind] + POS_JITTER
+    const candidates = candidatesFor(propKind, roof.kind, frame, side)
+    let placed: RoofPropSpot | null = null
+    for (const c of candidates) {
+      const base = frame.point(c.a, c.b)
+      if (!pointInPolygon(base.x, base.z, ring)) continue
+      if (distToEdges(base.x, base.z, ring) < margin) continue
+      if (tooClose(base.x, base.z, propKind, spots)) continue
+
+      const da = (rng() * 2 - 1) * POS_JITTER
+      const db = (rng() * 2 - 1) * POS_JITTER
+      const nudged = frame.point(c.a + da, c.b + db)
+      const nudgeOk =
+        pointInPolygon(nudged.x, nudged.z, ring) &&
+        distToEdges(nudged.x, nudged.z, ring) >= EDGE_INSET + PROP_RADIUS[propKind]
+      const final = nudgeOk ? nudged : base
+      const rot = normalizeAngle(frame.angle + rng() * ROT_JITTER)
+      const scale = 0.9 + rng() * 0.2
+      placed = { kind: propKind, x: final.x, z: final.z, y: roof.top, rot, scale }
+      break
+    }
+    if (placed) {
+      spots.push(placed)
+      if (propKind === 'antenna') antennaSpot = placed
+    }
   }
+
+  if (spots.length === 0) {
+    const p = findInteriorPoint(ring, frame)
+    if (p && p.dist > 1e-4) {
+      spots.push({
+        kind: 'vent',
+        x: p.x,
+        z: p.z,
+        y: roof.top,
+        rot: normalizeAngle(frame.angle),
+        scale: 0.95,
+      })
+    }
+  }
+
   return spots
 }
 
 // ---------------------------------------------------------------------------
-// Shared low-poly models: one merged geometry and one flat-shaded material per
-// kind. Every tile's InstancedMesh shares both, so the city costs at most
-// 4 kinds × occupied tiles draw calls.
+// Shared low-poly models and cool-palette materials: one geometry + one material
+// per kind, rendered as one global InstancedMesh per kind (≤ 6 draw calls).
 // ---------------------------------------------------------------------------
+
+const MATERIAL_COLOR: Record<RoofPropKind, number> = {
+  ac: 0xb9bfc3, // galvanized light grey
+  vent: 0x8d959a, // medium steel
+  chimney: 0x9a6b55, // brick / terracotta — houses only
+  antenna: 0x4f565c, // dark metal
+  skylight: 0x8fb6c9, // cool blue glass
+  beacon: 0x4f565c, // dark housing with red emissive lens
+}
 
 const boxAt = (w: number, h: number, d: number, y: number, x = 0, z = 0): THREE.BufferGeometry => {
   const g = new THREE.BoxGeometry(w, h, d)
@@ -156,42 +564,34 @@ const cylAt = (rTop: number, rBot: number, h: number, y: number, seg = 8): THREE
   return g
 }
 
-/** AC condenser: a grey box with a raised fan grille on top and a side louvre. */
+/** Packaged AC / RTU: housing box + raised top fan cowl (24 tris). */
 function acGeometry(): THREE.BufferGeometry {
-  return mergeGeometries([
-    boxAt(1.15, 0.8, 0.85, 0.4), // housing
-    cylAt(0.3, 0.3, 0.1, 0.8, 8), // top fan cowl
-    boxAt(0.85, 0.5, 0.06, 0.42, 0, 0.44), // side grille
-  ])
+  return mergeGeometries([boxAt(1.2, 0.75, 0.9, 0.375), boxAt(0.55, 0.1, 0.55, 0.8)])
 }
 
-/** Vent pipe: dark base collar, tall pipe and a wide cap. */
+/** Vent pipe / steel exhaust stack: tapered 6-sided cylinder (24 tris). */
 function ventGeometry(): THREE.BufferGeometry {
-  return mergeGeometries([
-    cylAt(0.3, 0.32, 0.14, 0, 8), // base collar
-    cylAt(0.2, 0.24, 1.3, 0.14, 8), // pipe
-    cylAt(0.36, 0.36, 0.12, 1.44, 8), // cap
-  ])
+  return cylAt(0.16, 0.21, 1.1, 0, 6)
 }
 
-/** Brick chimney stack with a concrete cap and one clay pot. */
+/** Brick chimney stack with a concrete cap (24 tris); houses only. */
 function chimneyGeometry(): THREE.BufferGeometry {
-  return mergeGeometries([
-    boxAt(0.65, 1.5, 0.65, 0.75), // stack
-    boxAt(0.85, 0.16, 0.85, 1.58), // cap
-    cylAt(0.16, 0.18, 0.35, 1.66, 6), // pot
-  ])
+  return mergeGeometries([boxAt(0.65, 1.5, 0.65, 0.75), boxAt(0.85, 0.16, 0.85, 1.58)])
 }
 
-/** Rooftop antenna: a thin mast on a foot plate with three crossbars. */
+/** Comms antenna: slim mast + one crossbar, 3 m tall to the tip (24 tris). */
 function antennaGeometry(): THREE.BufferGeometry {
-  return mergeGeometries([
-    boxAt(0.3, 0.08, 0.3, 0.04), // foot plate
-    cylAt(0.045, 0.07, 3.0, 0, 6), // mast
-    boxAt(1.0, 0.05, 0.05, 2.3), // lower crossbar
-    boxAt(0.7, 0.05, 0.05, 2.62), // middle crossbar
-    boxAt(0.45, 0.05, 0.05, 2.9), // top crossbar
-  ])
+  return mergeGeometries([boxAt(0.08, 3.0, 0.08, 1.5), boxAt(0.9, 0.06, 0.06, 2.25)])
+}
+
+/** Low-poly flat skylight glass pane in a shallow kerb (12 tris). */
+function skylightGeometry(): THREE.BufferGeometry {
+  return boxAt(1.25, 0.16, 1.0, 0.08)
+}
+
+/** Aviation beacon lamp seated at the 3 m antenna tip (12 tris). */
+function beaconGeometry(): THREE.BufferGeometry {
+  return boxAt(0.24, 0.24, 0.24, 3.12)
 }
 
 const GEOMETRY: Record<RoofPropKind, () => THREE.BufferGeometry> = {
@@ -199,72 +599,123 @@ const GEOMETRY: Record<RoofPropKind, () => THREE.BufferGeometry> = {
   vent: ventGeometry,
   chimney: chimneyGeometry,
   antenna: antennaGeometry,
+  skylight: skylightGeometry,
+  beacon: beaconGeometry,
 }
 
-const MATERIAL: Record<RoofPropKind, () => THREE.MeshStandardMaterial> = {
-  ac: () => new THREE.MeshStandardMaterial({ color: 0x9aa0a6, flatShading: true, metalness: 0.15, roughness: 0.75 }),
-  vent: () => new THREE.MeshStandardMaterial({ color: 0x4e5862, flatShading: true, metalness: 0.2, roughness: 0.7 }),
-  chimney: () => new THREE.MeshStandardMaterial({ color: 0x9a5c48, flatShading: true, roughness: 0.9 }),
-  antenna: () => new THREE.MeshStandardMaterial({ color: 0x5b626c, flatShading: true, metalness: 0.25, roughness: 0.6 }),
+function makeMaterial(kind: RoofPropKind): THREE.MeshStandardMaterial {
+  const base = {
+    color: MATERIAL_COLOR[kind],
+    flatShading: true,
+    roughness: 0.75,
+    metalness: 0.2,
+    emissiveIntensity: 0,
+  }
+  switch (kind) {
+    case 'ac':
+      return new THREE.MeshStandardMaterial(base)
+    case 'vent':
+      return new THREE.MeshStandardMaterial({ ...base, metalness: 0.3, roughness: 0.65 })
+    case 'chimney':
+      return new THREE.MeshStandardMaterial({ ...base, metalness: 0, roughness: 0.9 })
+    case 'antenna':
+      return new THREE.MeshStandardMaterial({ ...base, metalness: 0.35, roughness: 0.55 })
+    case 'skylight':
+      return new THREE.MeshStandardMaterial({
+        ...base,
+        metalness: 0.1,
+        roughness: 0.25,
+        emissive: 0xffd89a,
+        emissiveIntensity: 0,
+      })
+    case 'beacon':
+      return new THREE.MeshStandardMaterial({
+        ...base,
+        roughness: 0.5,
+        emissive: 0xff3322,
+        emissiveIntensity: 0,
+      })
+  }
 }
 
 /**
- * Build the rooftop clutter for a city's buildings (footprints + roof tops,
- * parallel arrays as `buildBuildings` returns them).
+ * Build the rooftop clutter for a city's roofs.
  *
- * Spots are bucketed by kind and 500 m tile (`tileIndex`), one InstancedMesh per
- * occupied kind+tile sharing that kind's merged geometry and material. Global
- * count is capped at MAX_ROOF_PROPS, deterministically (first buildings win).
- * Decorative only — no colliders, and shadows are off to keep the pass cheap.
+ * Spots are capped at MAX_ROOF_PROPS deterministically — every roof keeps its
+ * first prop before any roof gets extras — then bucketed by kind into ONE
+ * global InstancedMesh per kind (≤ 6 draw calls per city, never tile-tagged,
+ * so the tile culler leaves these city-wide meshes alone). Decorative only: no
+ * colliders and no shadows. The returned handle exposes `setNight` to glow
+ * skylights warm and beacons red after dusk.
  */
-export function buildRoofClutter(footprints: Vec2[][], tops: number[]): THREE.Group {
+export function buildRoofClutter(roofs: RoofInfo[]): RoofClutter {
   const group = new THREE.Group()
-  const n = Math.min(footprints.length, tops.length)
-  const buckets = new Map<string, { kind: RoofPropKind; spots: RoofPropSpot[] }>()
-  let total = 0
-  outer: for (let i = 0; i < n; i++) {
-    for (const spot of roofPropSpots(footprints[i], tops[i])) {
-      if (total >= MAX_ROOF_PROPS) break outer
-      const key = `${spot.kind}|${tileIndex(spot.x, spot.z)}`
-      let bucket = buckets.get(key)
-      if (!bucket) {
-        bucket = { kind: spot.kind, spots: [] }
-        buckets.set(key, bucket)
+  const perRoof = roofs.map((r) => roofPropSpots(r))
+  let uncapped = 0
+  for (const spots of perRoof) uncapped += spots.length
+  if (!uncapped) {
+    return { object: group, setNight: () => undefined, count: 0 }
+  }
+
+  const picked: RoofPropSpot[][] = perRoof.map(() => [])
+  if (uncapped <= MAX_ROOF_PROPS) {
+    for (let i = 0; i < perRoof.length; i++) picked[i] = perRoof[i]
+  } else {
+    let count = 0
+    // Pass 1: at least one prop per roof first.
+    for (let i = 0; i < perRoof.length && count < MAX_ROOF_PROPS; i++) {
+      if (perRoof[i].length) {
+        picked[i].push(perRoof[i][0])
+        count++
       }
-      bucket.spots.push(spot)
+    }
+    // Pass 2: extras in order until the cap is reached.
+    for (let i = 0; i < perRoof.length && count < MAX_ROOF_PROPS; i++) {
+      for (let k = 1; k < perRoof[i].length && count < MAX_ROOF_PROPS; k++) {
+        const s = perRoof[i][k]
+        if (s.kind === 'beacon') {
+          const hasAntenna = picked[i].some(
+            (p) => p.kind === 'antenna' && p.x === s.x && p.z === s.z,
+          )
+          if (!hasAntenna) continue
+        }
+        picked[i].push(s)
+        count++
+      }
+    }
+  }
+
+  const byKind = new Map<RoofPropKind, RoofPropSpot[]>()
+  let total = 0
+  for (const spots of picked) {
+    for (const s of spots) {
+      let list = byKind.get(s.kind)
+      if (!list) {
+        list = []
+        byKind.set(s.kind, list)
+      }
+      list.push(s)
       total++
     }
   }
-  if (!total) return group
 
   const geometries = new Map<RoofPropKind, THREE.BufferGeometry>()
   const materials = new Map<RoofPropKind, THREE.MeshStandardMaterial>()
-  const geoFor = (kind: RoofPropKind): THREE.BufferGeometry => {
-    let g = geometries.get(kind)
-    if (!g) {
-      g = GEOMETRY[kind]()
-      g.computeBoundingSphere()
-      geometries.set(kind, g)
-    }
-    return g
-  }
-  const matFor = (kind: RoofPropKind): THREE.MeshStandardMaterial => {
-    let m = materials.get(kind)
-    if (!m) {
-      m = MATERIAL[kind]()
-      materials.set(kind, m)
-    }
-    return m
-  }
-
   const up = new THREE.Vector3(0, 1, 0)
   const pos = new THREE.Vector3()
   const quat = new THREE.Quaternion()
   const scl = new THREE.Vector3()
   const mat4 = new THREE.Matrix4()
 
-  for (const { kind, spots } of buckets.values()) {
-    const mesh = new THREE.InstancedMesh(geoFor(kind), matFor(kind), spots.length)
+  for (const kind of KINDS) {
+    const spots = byKind.get(kind)
+    if (!spots || !spots.length) continue
+    const geo = GEOMETRY[kind]()
+    geo.computeBoundingSphere()
+    geometries.set(kind, geo)
+    const mat = makeMaterial(kind)
+    materials.set(kind, mat)
+    const mesh = new THREE.InstancedMesh(geo, mat, spots.length)
     mesh.name = `roof-${kind}`
     for (let i = 0; i < spots.length; i++) {
       const s = spots[i]
@@ -274,11 +725,19 @@ export function buildRoofClutter(footprints: Vec2[][], tops: number[]): THREE.Gr
       mesh.setMatrixAt(i, mat4.compose(pos, quat, scl))
     }
     mesh.instanceMatrix.needsUpdate = true
-    mesh.userData.tile = true
     mesh.castShadow = false
     mesh.receiveShadow = false
     mesh.computeBoundingSphere()
     group.add(mesh)
   }
-  return group
+
+  const skylightMat = materials.get('skylight') ?? null
+  const beaconMat = materials.get('beacon') ?? null
+  const setNight = (night: number): void => {
+    const n = Math.max(0, Math.min(1, Number.isFinite(night) ? night : 0))
+    if (skylightMat) skylightMat.emissiveIntensity = n * SKYLIGHT_NIGHT_GLOW
+    if (beaconMat) beaconMat.emissiveIntensity = n * BEACON_NIGHT_GLOW
+  }
+
+  return { object: group, setNight, count: total }
 }

@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import * as THREE from 'three'
 import { ThemeController } from '../../src/app/theme'
 import { createTileCuller } from '../../src/world/tile'
+import { buildRoofClutter } from '../../src/world/roofClutter'
 import type { Stage } from '../../src/app/scene'
 
 const DAY_BG = 0x9fc4e8
@@ -117,6 +118,51 @@ describe('ThemeController', () => {
     expect(mat.wireframe).toBe(false)
     expect(mat.emissive.getHex()).toBe(dayEmissive)
     expect(mat.emissiveIntensity).toBe(dayIntensity)
+  })
+
+  it('neon-styles the real roofClutter builder materials (incl. skylights/beacons) and restores day values', () => {
+    const { stage } = makeStage()
+    const theme = new ThemeController(stage)
+    const square = (cx: number, cz: number, size: number) => {
+      const h = size / 2
+      return [
+        { x: cx - h, z: cz - h },
+        { x: cx + h, z: cz - h },
+        { x: cx + h, z: cz + h },
+        { x: cx - h, z: cz + h },
+      ]
+    }
+    const rc = buildRoofClutter([
+      { footprint: square(0, 0, 30), top: 8, height: 8, kind: 'retail' },
+      { footprint: square(60, 0, 24), top: 45, height: 45, kind: 'office' },
+    ])
+    const world = { ...makeWorld(), roofClutter: rc.object }
+    theme.setWorld(world)
+    const sky = (rc.object.getObjectByName('roof-skylight') as THREE.InstancedMesh).material as THREE.MeshStandardMaterial
+    const beacon = (rc.object.getObjectByName('roof-beacon') as THREE.InstancedMesh).material as THREE.MeshStandardMaterial
+    const skyDay = sky.emissive.getHex()
+
+    theme.toggle() // neon: every roof material flipped to glowing wireframe
+    let count = 0
+    rc.object.traverse((o) => {
+      const mat = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined
+      if (!mat) return
+      expect(mat.wireframe).toBe(true)
+      expect(mat.emissive.getHex()).not.toBe(0)
+      expect(mat.emissiveIntensity).toBe(1)
+      count++
+    })
+    expect(count).toBeGreaterThan(0)
+    expect(rc.object.visible).toBe(true)
+
+    theme.toggle() // day: day emissive restored, then setNight can drive it again
+    expect(sky.emissive.getHex()).toBe(skyDay)
+    expect(sky.emissiveIntensity).toBe(0)
+    expect(beacon.emissive.getHex()).toBe(0xff3322)
+    expect(beacon.emissiveIntensity).toBe(0)
+    rc.setNight(1)
+    expect(sky.emissiveIntensity).toBeGreaterThan(0)
+    expect(beacon.emissiveIntensity).toBeGreaterThan(0)
   })
 
   it('switches back to day: restores solids, ground color, sky, hides edges', () => {

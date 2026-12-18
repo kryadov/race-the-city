@@ -6,6 +6,26 @@ you play-test that version.
 > Keep this current: every release adds an entry here in the same change as the version bump
 > (see AGENTS.md). The recent entries carry a "what to look for" so a new feature is easy to find.
 
+## v0.153.1 — roofs that fit their buildings
+- **Roof clutter now reads by building type.** Low houses get a brick chimney, vent or skylight;
+  apartments get vents, skylights and a small AC condenser on a service row; retail gets AC/RTU
+  banks parallel to the long facade plus skylights; offices cluster AC units in a centred grid
+  with vents and an antenna + red aviation beacon on towers (≥35 m); industrial roofs get rows of
+  skylights and steel exhaust stacks; civic roofs stay sparse and symmetrical. No brick chimneys
+  on towers, and no more random splatter.
+- **Structured, deterministic placement.** Every roof ≥20 m² gets at least one prop (tiny sheds
+  skipped), aligned to the building's longest edge in regular rows/columns, inset 1.2 m plus the
+  prop's radius from every edge, with only small seeded jitter (≤0.15 m) and 1–6 props per roof
+  (3,000 per city; every roof keeps one before extras).
+- **Cool palette, alive at night.** Galvanized/steel/dark-metal greys, off-white and cool-blue
+  skylights; skylights glow warm and antenna beacons glow red after dusk, both off by day.
+- **Fewer draw calls.** Six kinds → at most 6 global `InstancedMesh`es per city (one per kind)
+  instead of per-kind-per-tile buckets (fewer calls than 0.153.0), sharing low-poly geometry and
+  materials, with no shadows or colliders — and still glowing wireframe in neon.
+- 👀 Fly over a city by day and night: roofs should match their building type and line up neatly
+  along the roof (AC rows on shops, centred units + red beacon on towers, chimney only on low
+  houses); skylights glow warm after dusk, and draw calls should drop below 0.153.0.
+
 ## v0.153.0 — rooftop clutter for the air view
 - **Roofs now have detail** — air-conditioning units, vent pipes, chimneys and antennas on flat
   roofs, so flying over the city no longer looks like a field of bare slabs. Placement is

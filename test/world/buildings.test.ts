@@ -184,6 +184,30 @@ describe('building tiling', () => {
     expect(tops).toEqual([14, 21])
   })
 
+  it('returns roofs aligned with footprints and tops, carrying kind and height', () => {
+    const first = boxAt(1200, 0, 'office', 14)
+    const second = boxAt(0, 0, 'apartments', 21)
+    const { footprints, tops, roofs } = buildBuildings([first, second], flat)
+    expect(roofs).toHaveLength(2)
+    expect(roofs[0].footprint).toBe(footprints[0])
+    expect(roofs[1].footprint).toBe(footprints[1])
+    expect(roofs.map((r) => r.top)).toEqual(tops)
+    expect(roofs[0].kind).toBe('office')
+    expect(roofs[0].height).toBe(14)
+    expect(roofs[1].kind).toBe('apartments')
+    expect(roofs[1].height).toBe(21)
+  })
+
+  it('skips degenerate footprints in roofs as well as footprints/tops', () => {
+    const bad: Building = { footprint: [v(0, 0), v(1, 0)], height: 9, kind: 'house' }
+    const good = boxAt(0, 0, 'house', 9)
+    const { footprints, tops, roofs } = buildBuildings([bad, good], flat)
+    expect(footprints).toHaveLength(1)
+    expect(tops).toHaveLength(1)
+    expect(roofs).toHaveLength(1)
+    expect(roofs[0].footprint).toBe(good.footprint)
+  })
+
   it('tags every wall batch as a tile, even in a single-tile city', () => {
     const { mesh } = buildBuildings([box('house'), box('retail')], flat)
     const tiles = tileMeshes(mesh)

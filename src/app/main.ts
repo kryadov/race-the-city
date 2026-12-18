@@ -127,7 +127,7 @@ import { buildGround } from '../world/ground'
 import { season, snowCover } from '../world/season'
 import { startPose } from '../world/start'
 import { buildBuildings } from '../world/buildings'
-import { buildRoofClutter } from '../world/roofClutter'
+import { buildRoofClutter, type RoofClutter } from '../world/roofClutter'
 import { buildArchways, type DrivableWay } from '../world/archways'
 import { buildRoads, buildRailways, roadWidth } from '../world/roads'
 import { buildDecks, createDeckIndex, surfaceUnder, type DeckIndex } from '../world/bridge'
@@ -470,6 +470,7 @@ let worldGroup: import('three').Object3D[] = []
 let tileCuller: TileCuller | null = null
 let roadDetailMesh: import('three').Object3D | null = null
 let facades: import('../world/facade').FacadeMaterials | null = null
+let roofClutter: RoofClutter | null = null
 let tunnelSegs: { ax: number; az: number; bx: number; bz: number; r2: number }[] = []
 let decks: DeckIndex = { heightAt: () => null }
 // Buildings indexed for the camera-occlusion test, with their heights.
@@ -745,6 +746,7 @@ async function loadCity(query: string): Promise<void> {
       })
     }
     worldGroup = []
+    roofClutter = null // outgoing city's rooftop clutter was just disposed with its group
 
     // Park lawns, pasture and cropland all dress for the season (fresh in spring,
     // ochre/golden in autumn, frost-grey/bare-brown in winter) — for this city's
@@ -758,12 +760,13 @@ async function loadCity(query: string): Promise<void> {
     const snow = snowCover(szn, center.lat)
     const ground = buildGround(provider, worldRadius, world.green, world.surfaces, groundSegments, grass, seasonalSurfaces, snow)
     facades?.dispose() // the outgoing city's facade textures
-    const { mesh: buildingsMesh, footprints, tops, facades: newFacades } = buildBuildings(world.buildings, provider, snow)
+    const { mesh: buildingsMesh, footprints, tops, roofs, facades: newFacades } = buildBuildings(world.buildings, provider, snow)
     facades = newFacades
-    // Rooftop clutter (AC units, vents, chimneys, antennas): deterministic per
-    // footprint, instanced per kind+tile, decorative (no colliders). Built from
-    // the same footprints/tops as the building meshes so props sit on their roofs.
-    const roofClutter = buildRoofClutter(footprints, tops)
+    // Rooftop clutter (AC units, vents, house chimneys, antennas, skylights,
+    // beacons): type-aware, deterministic per roof, one global instanced mesh per
+    // kind (≤6 draw calls), decorative (no colliders). Built from the roofs
+    // buildBuildings returned so props know each roof's kind, height and top.
+    roofClutter = buildRoofClutter(roofs)
     const normalRoads = world.roads.filter((r) => !r.bridge && !r.tunnel)
     const bridgeRoads = world.roads.filter((r) => r.bridge)
     const roadsMesh = buildRoads(normalRoads, provider)
@@ -847,7 +850,7 @@ async function loadCity(query: string): Promise<void> {
     greenMesh.traverse((o) => {
       o.castShadow = true
     })
-    for (const obj of [ground, seaMesh, greenMesh, infillMesh, waterMesh, parkingMesh, pitchesMesh, parkedCarsMesh, propsMesh, furnitureMesh, poiMesh, railsMesh, tunnelsMesh, roadsMesh, bridgesMesh, roadDetailMesh, buildingsMesh, roofClutter, archways.object]) {
+    for (const obj of [ground, seaMesh, greenMesh, infillMesh, waterMesh, parkingMesh, pitchesMesh, parkedCarsMesh, propsMesh, furnitureMesh, poiMesh, railsMesh, tunnelsMesh, roadsMesh, bridgesMesh, roadDetailMesh, buildingsMesh, roofClutter.object, archways.object]) {
       stage.scene.add(obj)
       worldGroup.push(obj)
     }
@@ -871,7 +874,7 @@ async function loadCity(query: string): Promise<void> {
     // the mown strips reset with the field.
     crops?.dispose()
     crops = createCrops(stage.scene, world.surfaces, provider)
-    theme.setWorld({ ground, buildings: buildingsMesh, roads: roadsMesh, greenery: greenMesh, roadDetail: roadDetailMesh, streetFurniture: furnitureMesh, poiMarkers: poiMesh, crops: crops.object, pitches: pitchesMesh, archways: archways.object, roofClutter })
+    theme.setWorld({ ground, buildings: buildingsMesh, roads: roadsMesh, greenery: greenMesh, roadDetail: roadDetailMesh, streetFurniture: furnitureMesh, poiMarkers: poiMesh, crops: crops.object, pitches: pitchesMesh, archways: archways.object, roofClutter: roofClutter.object })
     minimap.setWorld(world.roads, footprints, world.water, world.green, worldRadius)
     roadLabels.setWorld(world.roads, provider, decks, world.waterNames) // bridge names ride the deck; rivers get their name too
     // index buildings (with heights) so the camera can tell when one blocks the car
@@ -1449,6 +1452,11 @@ async function loadCity(query: string): Promise<void> {
         LAMP_MAT.emissiveIntensity = night * 1.6 // street lamps glow after dusk
         POOL_MAT.opacity = night * 0.5 // and throw a soft pool of light on the road
         facades?.setNight(night) // windows come on behind them
+        // Roof skylights glow warm and antenna beacons red after dusk. In neon
+        // the theme owns the roofClutter materials (wireframe + amber), so leave
+        // them alone; on return to day the theme restores day values and this
+        // updates them again on the next frame.
+        if (roofClutter && theme.current !== 'neon') roofClutter.setNight(night)
         sky2.update(dt, stage.camera.position.x, stage.camera.position.z, night)
         birds.update(dt, stage.camera.position.x, stage.camera.position.z, car.x, car.z)
         trains?.update(dt, night)

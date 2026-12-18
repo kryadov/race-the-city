@@ -174,9 +174,14 @@ Built from the real map around you:
   windows, doors and signage, and **glowing windows at night**. Complex footprints mapped as
   **multipolygon relations** (courtyard blocks, church and civic complexes) render too, so dense
   downtowns like Boston and São Paulo fill in instead of coming up bare. Flat roofs are dressed
-  with **rooftop clutter** — air-conditioning units, vent pipes, chimneys and antennas — laid out
-  deterministically per building and drawn instanced per tile (no per-building mesh, no colliders),
-  so from the air the skyline reads as roofs rather than bare slabs and the frame cost stays put.
+  with **rooftop clutter** that fits the building type — chimneys only on low houses, vents and
+  skylights on homes, neat AC/RTU rows on shops, centred mechanical units plus an antenna and red
+  beacon on tall offices, skylight rows and steel stacks on industrial roofs, sparse symmetrical
+  vents on civic buildings — laid out deterministically along each roof's long axis in regular
+  rows, every roof ≥20 m² populated (no colliders). Skylights glow warm and beacons red at night;
+  the six shared low-poly kinds draw as at most six global instanced meshes per city (no
+  per-building mesh), so from the air the skyline reads as roofs rather than bare slabs and the
+  frame cost stays put.
 - **Water** — rivers (incl. big multipolygon rivers like the Neva), reservoirs, and a flat sea
   along the coast, with **boats, ships, yachts and sailing boats** sized to the water available.
   **Islands** in a river or lake read as land — the water is cut around them, not painted over.
