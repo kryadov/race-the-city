@@ -65,10 +65,10 @@ banks in corners.
   reset-location button puts you back on the start line without a reload.
 - Loading shows a **progress bar**, retries a flaky fetch up to 3 times, and caches the map so a
   revisit is instant.
-- **A bigger, adaptive map** — the city spans **±1.5 km by default**, and grows to **±2 km**
-  where the built-up city continues around you; sparse villages and the start-screen demo stay at
-  a compact **±1 km**. The radius is probed before loading, remembered per city, and the edge,
-  mist wall, pickups and minimap all scale with it.
+- **A bigger map** — the city spans **±1.5 km by default**; cities already cached at the older
+  **±1 km** bbox (and the start-screen demo) stay at **±1 km**, and the edge, mist wall, pickups
+  and minimap all scale with the radius. (Adaptive growth to ±2 km is paused while Overpass
+  rate-limits are sorted out.)
 - **Tiled world** — static layers are split into ~500 m tiles and culled by view and distance
   each frame, so the larger map keeps its frame rate comparable to the old 1 km one; ground
   colouring and street-label lookups are spatially indexed instead of scanning the whole city.

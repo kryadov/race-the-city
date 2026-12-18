@@ -112,8 +112,7 @@ import { AudioEngine, indicatorTicked } from '../audio/audio'
 import { t } from '../i18n/i18n'
 import { geocode } from '../geo/geocode'
 import { bboxAround, fetchOsm, overpassQuery } from '../geo/overpass'
-import { probeRings } from '../geo/ringProbe'
-import { createPendingRadiusWrite, readCachedRadius, type PendingRadiusWrite } from '../geo/mapRadiusCache'
+import { readCachedRadius } from '../geo/mapRadiusCache'
 import { bboxKey, cacheGet, cachePut, cacheGetStale } from '../geo/cache'
 import { parseOsm } from '../geo/parse'
 import type { OverpassResponse } from '../geo/parse'
@@ -150,7 +149,7 @@ import { rectBounds, confineToBounds } from '../world/bounds'
 import { createTileCuller, type TileCuller } from '../world/tile'
 import { airspaceFor, type Airspace } from '../world/airBounds'
 import { createMistWall, type MistWall } from '../world/mistWall'
-import { BASE_RADIUS, extentFor, groundSegmentsFor, radiusFromProbe } from '../world/mapSize'
+import { BASE_RADIUS, DEFAULT_RADIUS, extentFor, groundSegmentsFor } from '../world/mapSize'
 import { createPerfProbe, describePerfLoadError, parseFrameBudget, parseRadiusOverride, reportPerfError } from './perfProbe'
 import { SpatialGrid } from '../physics/grid'
 import { roofUnder } from '../physics/collide'
@@ -642,40 +641,40 @@ async function loadCity(query: string): Promise<void> {
       history.replaceState(null, '', u)
     }
     // Pick the city's map radius: the baked demo is fixed at the baseline 1 km
-    // asset. A real city reuses the radius remembered for its centre (skipping
-    // the probe network call entirely); otherwise it asks Overpass how much
-    // fabric sits in the two rings outside the baseline and grows to 1.5 or
-    // 2 km when the data justifies it. A failed/timed-out probe falls back to
-    // the baseline 1 km radius, so a city cached under the original 1 km bbox
-    // still loads offline. Only a successful probe choice is remembered.
+    // asset. A real city loads at the 1.5 km default (or the radius remembered
+    // for its centre / forced for measurement). The adaptive ring probe used to
+    // send six concurrent Overpass count queries before every load; Overpass
+    // rate-limits that burst (429) and it took the city fetch down with it, so
+    // the probe is no longer on the load path.
     let radius = BASE_RADIUS
-    let pendingRadius: PendingRadiusWrite | null = null
+    let cachedRadius: number | null = null
     if (radiusOverride !== null) {
-      // Forced measurement radius: no adaptive probe, no radius cache.
       radius = radiusOverride
     } else if (!isDemo) {
-      const cachedRadius = readCachedRadius(center)
-      if (cachedRadius !== null) {
-        radius = cachedRadius
-      } else {
-        loading.show(t('loading.osm'), 0.1)
-        const probe = await probeRings(center, loadAbort.signal)
-        if (loadAbort.signal.aborted) throw new DOMException('Aborted', 'AbortError')
-        radius = radiusFromProbe(probe)
-        // Remember the probed radius only after this city has actually loaded
-        // (committed next to perf.markLoad), so a later fetch/build failure
-        // cannot cache a wider radius with no wider OSM cache behind it.
-        pendingRadius = createPendingRadiusWrite(center, probe, radius)
-      }
+      cachedRadius = readCachedRadius(center)
+      radius = cachedRadius ?? DEFAULT_RADIUS
     }
-    const ext = extentFor(radius)
+    let ext = extentFor(radius)
     const projector = new Projector(center)
-    const bbox = bboxAround(center, radius)
+    let bbox = bboxAround(center, radius)
 
     if (!isDemo) {
       loading.show(t('loading.osm'), 0.2)
-      const key = bboxKey(bbox, overpassQuery(bbox))
-      const hit = await cacheGet(key)
+      let key = bboxKey(bbox, overpassQuery(bbox))
+      let hit = await cacheGet(key)
+      if (!hit && radiusOverride === null && cachedRadius === null && radius === DEFAULT_RADIUS) {
+        // A city cached at the original 1 km bbox from an earlier version: use
+        // that cache instead of forcing a wider re-fetch.
+        const baseBbox = bboxAround(center, BASE_RADIUS)
+        const baseHit = await cacheGet(bboxKey(baseBbox, overpassQuery(baseBbox)))
+        if (baseHit) {
+          radius = BASE_RADIUS
+          ext = extentFor(radius)
+          bbox = baseBbox
+          key = bboxKey(bbox, overpassQuery(bbox))
+          hit = baseHit
+        }
+      }
       if (hit) osm = hit
       else {
         try {
@@ -688,7 +687,18 @@ async function loadCity(query: string): Promise<void> {
           if (loadAbort.signal.aborted) throw e // a cancel is a cancel, not a cache miss
           // Every mirror refused (a 429 storm) or timed out. If we've ever cached
           // this bbox — even under an older query — drive that rather than fail.
-          const stale = await cacheGetStale(bbox)
+          let stale = await cacheGetStale(bbox)
+          if (!stale && radius !== BASE_RADIUS) {
+            // Offline lifeline: a city cached under the older ±1 km bbox (any
+            // query hash) still loads even when the wider fetch failed.
+            const baseBbox = bboxAround(center, BASE_RADIUS)
+            stale = await cacheGetStale(baseBbox)
+            if (stale) {
+              radius = BASE_RADIUS
+              ext = extentFor(radius)
+              bbox = baseBbox
+            }
+          }
           if (!stale) throw e
           osm = stale
         }
@@ -1085,9 +1095,6 @@ async function loadCity(query: string): Promise<void> {
     // Load time covers everything from loadCity start through build + warm-up
     // render, i.e. until the first playable city frame can run.
     perf.markLoad(performance.now() - loadStarted, radius)
-    // The city built and warm-up rendered: now it is safe to remember a probed
-    // radius for this centre (30-day cache).
-    pendingRadius?.commit()
     perfLastFrameAt = performance.now() // first frame interval starts once playable
     menu.revealCity() // a city is on the canvas now — fade the animated boot backdrop
 

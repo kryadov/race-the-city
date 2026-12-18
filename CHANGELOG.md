@@ -6,6 +6,20 @@ you play-test that version.
 > Keep this current: every release adds an entry here in the same change as the version bump
 > (see AGENTS.md). The recent entries carry a "what to look for" so a new feature is easy to find.
 
+## v0.152.1 — fix: cities load again under Overpass rate limits
+- **Fixed: almost no city would load.** The 0.152.0 adaptive-radius probe sent six concurrent
+  Overpass count requests before every city fetch; Overpass rate-limits parallel slots per client,
+  so it answered 429 and the real city request fell with it. The probe is off the load path:
+  cities now load at the ±1.5 km default, a remembered radius is reused, and a city already
+  cached at the old ±1 km bbox loads straight from cache (and remains the offline fallback).
+- **Better Overpass mirrors and pacing.** The working French OSM Overpass instance
+  (`overpass.openstreetmap.fr`) is tried first with the others as fallbacks; the two halves of a
+  city (buildings, then everything else) are fetched one at a time instead of simultaneously, and
+  per-mirror timeouts retry cleanly instead of looking like a user cancel.
+- Adaptive expansion to ±2 km is paused until it can probe without adding load.
+- 👀 Load several uncached cities (and one cached before 0.152): they should arrive without the
+  429 storm; the map spans about ±1.5 km.
+
 ## v0.152.0 — the bigger map: 1.5× by default, 2× where the city continues
 - **A larger, adaptive city.** The map grows from ±1 km to **±1.5 km by default** and to **±2 km**
   where the built-up city keeps going around you; sparse villages and the demo stay at a compact

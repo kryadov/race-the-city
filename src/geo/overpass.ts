@@ -8,8 +8,9 @@ export interface BBox { south: number; west: number; north: number; east: number
 // fallbacks. This app has no backend to proxy through, so resilience comes from
 // asking the next server — more mirrors means better odds of dodging a 429.
 const OVERPASS_ENDPOINTS = [
-  'https://overpass-api.de/api/interpreter',
+  'https://overpass.openstreetmap.fr/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
 ]
 const M_PER_DEG_LAT = 111320
@@ -155,8 +156,10 @@ export async function runQuery(query: string, signal?: AbortSignal): Promise<Ove
       }
       return json
     } catch (e) {
-      lastErr = e
       if (signal?.aborted) throw e // the user cancelled — stop, don't try more mirrors
+      // A per-mirror timeout abort is a mirror failure, not a user cancel:
+      // report it as a plain Error so withRetry doesn't treat it as definitive.
+      lastErr = ctrl.signal.aborted ? new Error('Overpass timeout') : e
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', onOuterAbort)
@@ -177,9 +180,10 @@ export async function runQuery(query: string, signal?: AbortSignal): Promise<Ove
  * dedupe by id in parseOsm, so merging is a plain concatenation.
  */
 export async function fetchOsm(bbox: BBox, signal?: AbortSignal): Promise<OverpassResponse> {
-  const [buildings, features] = await Promise.all([
-    runQuery(buildingsQuery(bbox), signal),
-    runQuery(featuresQuery(bbox), signal),
-  ])
+  // One at a time: Overpass rate-limits concurrent slots per client, and two
+  // parallel requests on a busy server both come back 429. Sequentially the
+  // first gets its slot and the second follows once it has finished.
+  const buildings = await runQuery(buildingsQuery(bbox), signal)
+  const features = await runQuery(featuresQuery(bbox), signal)
   return { elements: [...buildings.elements, ...features.elements] }
 }

@@ -77,16 +77,31 @@ describe('fetchOsm', () => {
     await expect(fetchOsm(BOX)).rejects.toThrow(/incomplete|timed out/i)
   })
 
-  it('falls back to the second mirror when the first one errors', async () => {
+  it('tries the OSM France instance first and falls back to the next mirror', async () => {
     const urls: string[] = []
     globalThis.fetch = vi.fn(async (url: unknown) => {
       urls.push(String(url))
-      if (String(url).includes('overpass-api.de')) throw new Error('network down')
+      if (String(url).includes('openstreetmap.fr')) throw new Error('network down')
       return ok([])
     }) as unknown as typeof fetch
 
     await expect(fetchOsm(BOX)).resolves.toEqual({ elements: [] })
-    expect(urls.some((u) => u.includes('overpass-api.de'))).toBe(true)
+    expect(urls[0]).toContain('overpass.openstreetmap.fr')
     expect(urls.some((u) => u.includes('kumi.systems'))).toBe(true)
+  })
+
+  it('fetches buildings and features one at a time, never two in flight together', async () => {
+    let active = 0
+    let maxActive = 0
+    globalThis.fetch = vi.fn(async () => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      active -= 1
+      return ok([])
+    }) as unknown as typeof fetch
+
+    await expect(fetchOsm(BOX)).resolves.toEqual({ elements: [] })
+    expect(maxActive).toBe(1)
   })
 })
