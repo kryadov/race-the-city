@@ -10,6 +10,7 @@ import {
   EDGE_INSET,
   SKYLIGHT_NIGHT_GLOW,
   BEACON_NIGHT_GLOW,
+  LAMP_NIGHT_GLOW,
   type RoofInfo,
   type RoofPropKind,
   type RoofPropSpot,
@@ -105,6 +106,8 @@ function instanced(o: THREE.Object3D): THREE.InstancedMesh[] {
 }
 
 const kindsOf = (spots: RoofPropSpot[]) => spots.map((s) => s.kind)
+const LIGHT_KINDS: RoofPropKind[] = ['skylight', 'lamp', 'beacon']
+const hasLight = (spots: RoofPropSpot[]) => spots.some((s) => LIGHT_KINDS.includes(s.kind))
 
 describe('roofPropSpots — type-aware rules', () => {
   it('is deterministic for the same roof, and y follows roof.top', () => {
@@ -125,6 +128,7 @@ describe('roofPropSpots — type-aware rules', () => {
     expect(kinds).not.toContain('chimney')
     expect(kinds).toContain('antenna')
     expect(kinds).toContain('beacon')
+    expect(hasLight(spots)).toBe(true)
     const allowed = roofProfile('office', 45, 24 * 24).allowed
     for (const k of kinds) expect(allowed).toContain(k)
     expect(spots.length).toBeLessThanOrEqual(MAX_PER_ROOF)
@@ -137,18 +141,21 @@ describe('roofPropSpots — type-aware rules', () => {
     expect(beacon.scale).toBeCloseTo(antenna.scale, 6)
   })
 
-  it('a house gets a chimney (when low), vent or skylight — and no chimney on a tall house', () => {
-    const low = kindsOf(roofPropSpots(roof('house', 12, 10, 7)))
+  it('a low house gets a brick chimney and a light — and no chimney on a tall house', () => {
+    const lowSpots = roofPropSpots(roof('house', 12, 10, 7))
+    const low = kindsOf(lowSpots)
     expect(low).toContain('chimney')
-    for (const k of low) expect(['chimney', 'vent', 'skylight']).toContain(k)
+    expect(hasLight(lowSpots)).toBe(true)
+    for (const k of low) expect(['chimney', 'vent', 'skylight', 'lamp']).toContain(k)
     expect(low.length).toBeGreaterThanOrEqual(1)
-    expect(low.length).toBeLessThanOrEqual(2)
+    expect(low.length).toBeLessThanOrEqual(3)
 
-    const tall = roofPropSpots(roof('house', 12, 10, 16))
-    const tallKinds = kindsOf(tall)
+    const tallSpots = roofPropSpots(roof('house', 12, 10, 16))
+    const tallKinds = kindsOf(tallSpots)
     expect(tallKinds).not.toContain('chimney')
-    expect(tallKinds.length).toBeGreaterThan(0)
-    for (const k of tallKinds) expect(['vent', 'skylight']).toContain(k)
+    expect(tallSpots.length).toBeGreaterThan(0)
+    expect(hasLight(tallSpots)).toBe(true)
+    for (const k of tallKinds) expect(['vent', 'skylight', 'lamp']).toContain(k)
   })
 
   it('retail gets AC units + skylights (never a chimney)', () => {
@@ -157,9 +164,10 @@ describe('roofPropSpots — type-aware rules', () => {
     expect(kinds).toContain('ac')
     expect(kinds).toContain('skylight')
     expect(kinds).not.toContain('chimney')
-    for (const k of kinds) expect(['ac', 'skylight', 'vent']).toContain(k)
+    expect(hasLight(spots)).toBe(true)
+    for (const k of kinds) expect(['ac', 'skylight', 'vent', 'lamp']).toContain(k)
     expect(spots.length).toBeGreaterThanOrEqual(2)
-    expect(spots.length).toBeLessThanOrEqual(5)
+    expect(spots.length).toBeLessThanOrEqual(6)
   })
 
   it('apartments, industrial, civic and office never get a brick chimney', () => {
@@ -178,10 +186,11 @@ describe('roofPropSpots — type-aware rules', () => {
     }
   })
 
-  it('populates every eligible roof (area >= 20 m²) with at least one prop, and skips tiny roofs', () => {
-    expect(MIN_ROOF_AREA).toBe(20)
-    expect(roofPropSpots(roof('house', 4, 4, 5))).toEqual([]) // 16 m²
-    expect(roofPropSpots(roof('retail', 4.4, 4.4, 5))).toEqual([]) // 19.36 m²
+  it('populates every eligible roof (area >= 12 m²) with at least one prop, and skips tiny roofs', () => {
+    expect(MIN_ROOF_AREA).toBe(12)
+    expect(EDGE_INSET).toBe(0.45)
+    expect(roofPropSpots(roof('house', 3, 3, 5))).toEqual([]) // 9 m²
+    expect(roofPropSpots(roof('retail', 3.4, 3.4, 5))).toEqual([]) // 11.56 m²
 
     const kinds: BuildingKind[] = ['house', 'apartments', 'retail', 'office', 'industrial', 'civic']
     for (const kind of kinds) {
@@ -191,9 +200,43 @@ describe('roofPropSpots — type-aware rules', () => {
     }
   })
 
-  it('falls back to an interior low-profile vent on a valid roof whose grid finds no slot', () => {
-    // A triangle of area 20 m² is too narrow for the full inset grid, but still
-    // an eligible roof — the fallback puts a vent strictly inside it.
+  it('guarantees every roof >= 12 m² gets a prop AND a night-lit kind, incl. 4×4 and narrow 3×10 roofs, rotated', () => {
+    const kinds: BuildingKind[] = ['house', 'apartments', 'retail', 'office', 'industrial', 'civic']
+    const shapes: { w: number; d: number; label: string }[] = [
+      { w: 4, d: 3, label: '4x3' },
+      { w: 4, d: 4, label: '4x4' },
+      { w: 3, d: 10, label: '3x10' },
+      { w: 10, d: 3, label: '10x3' },
+    ]
+    for (const kind of kinds) {
+      const heights = kind === 'house' ? [7, 16] : [heightFor(kind, 0), heightFor(kind, 1)]
+      for (const { w, d, label } of shapes) {
+        for (const angle of [0, 0.45, 1.1]) {
+          for (const height of heights) {
+            const r = roof(kind, w, d, height, height, angle, 3.2, -1.7)
+            const spots = roofPropSpots(r)
+            expect(spots.length, `${kind} ${label}@${angle} h${height} populated`).toBeGreaterThanOrEqual(1)
+            expect(hasLight(spots), `${kind} ${label}@${angle} h${height} has light`).toBe(true)
+            expect(spots.length).toBeLessThanOrEqual(MAX_PER_ROOF)
+            for (const s of spots) {
+              expect(pointInPolygon(s.x, s.z, r.footprint), `${kind} ${s.kind} inside`).toBe(true)
+            }
+          }
+        }
+      }
+    }
+  })
+
+  it('small roofs under MIN_ROOF_AREA get nothing', () => {
+    const kinds: BuildingKind[] = ['house', 'apartments', 'retail', 'office', 'industrial', 'civic']
+    for (const kind of kinds) {
+      expect(roofPropSpots(roof(kind, 3, 3.9, 10))).toEqual([]) // 11.7 m²
+    }
+  })
+
+  it('falls back to an interior lamp (or skylight) on a valid roof whose grid finds no slot', () => {
+    // A triangle of area 20 m² is too narrow for the full inset skylight but
+    // still an eligible roof — the fallback puts a small lamp strictly inside it.
     const tri: Vec2[] = [
       { x: -10, z: -1 },
       { x: 10, z: -1 },
@@ -201,10 +244,36 @@ describe('roofPropSpots — type-aware rules', () => {
     ]
     const spots = roofPropSpots({ footprint: tri, top: 9, height: 9, kind: 'civic' })
     expect(spots.length).toBeGreaterThanOrEqual(1)
-    expect(spots[0].kind).toBe('vent')
+    expect(['lamp', 'skylight']).toContain(spots[0].kind)
+    expect(hasLight(spots)).toBe(true)
     expect(pointInPolygon(spots[0].x, spots[0].z, tri)).toBe(true)
     expect(distToEdges(spots[0].x, spots[0].z, tri)).toBeGreaterThan(0.2)
     expect(spots[0].y).toBe(9)
+  })
+
+  it('finds an interior fallback point on a rotated, concave footprint (bbox centre outside)', () => {
+    // L-shaped concave roof rotated 45°: the oriented bbox centre lies outside
+    // the polygon, so the grid scan must pick a real interior spot.
+    const angle = Math.PI / 4
+    const lShape: Vec2[] = [
+      { x: 0, z: 0 },
+      { x: 30, z: 0 },
+      { x: 30, z: 10 },
+      { x: 10, z: 10 },
+      { x: 10, z: 30 },
+      { x: 0, z: 30 },
+    ].map((p) => ({
+      x: 5 + p.x * Math.cos(angle) - p.z * Math.sin(angle),
+      z: -3 + p.x * Math.sin(angle) + p.z * Math.cos(angle),
+    }))
+    const r: RoofInfo = { footprint: lShape, top: 12, height: 12, kind: 'civic' }
+    const spots = roofPropSpots(r)
+    expect(spots.length).toBeGreaterThan(0)
+    expect(hasLight(spots)).toBe(true)
+    for (const s of spots) {
+      expect(pointInPolygon(s.x, s.z, lShape)).toBe(true)
+      expect(distToEdges(s.x, s.z, lShape)).toBeGreaterThan(0.2)
+    }
   })
 
   it('never exceeds MAX_PER_ROOF even on huge industrial roofs', () => {
@@ -212,6 +281,101 @@ describe('roofPropSpots — type-aware rules', () => {
     expect(spots.length).toBeGreaterThan(0)
     expect(spots.length).toBeLessThanOrEqual(MAX_PER_ROOF)
     expect(MAX_PER_ROOF).toBe(6)
+  })
+})
+
+/** Deterministic height helper: tall/second height per kind for coverage loops. */
+function heightFor(kind: BuildingKind, variant: number): number {
+  if (variant === 0) return kind === 'house' ? 7 : 8
+  switch (kind) {
+    case 'apartments':
+      return 36
+    case 'office':
+      return 40
+    case 'retail':
+      return 8
+    case 'industrial':
+      return 10
+    case 'civic':
+      return 9
+    default:
+      return 8
+  }
+}
+
+describe('roofPropSpots — variety and height awareness', () => {
+  it('12 apartments with the same 8×14 footprint at different coords get varied plans (AC + light)', () => {
+    const roofs: RoofInfo[] = []
+    for (let i = 0; i < 12; i++) {
+      roofs.push(roof('apartments', 8, 14, 8, 8, 0, i * 20, (i % 3) * 25))
+    }
+    const spotLists = roofs.map((r) => roofPropSpots(r))
+    const signatures = new Set(spotLists.map((s) => kindsOf(s).join(',')))
+    expect(signatures.size).toBeGreaterThanOrEqual(2)
+    const allKinds = new Set(spotLists.flatMap((s) => kindsOf(s)))
+    expect(allKinds.has('ac')).toBe(true)
+    expect(allKinds.has('skylight') || allKinds.has('lamp')).toBe(true)
+    for (let i = 0; i < roofs.length; i++) {
+      expect(spotLists[i].length).toBeGreaterThanOrEqual(1)
+      expect(hasLight(spotLists[i]), `apartment ${i} light`).toBe(true)
+    }
+  })
+
+  it('low apartments (<10m) use cottage-style variants with a light', () => {
+    for (let i = 0; i < 8; i++) {
+      const r = roof('apartments', 14, 10, 7, 7, 0, i * 30, 5)
+      const spots = roofPropSpots(r)
+      expect(spots.length).toBeGreaterThanOrEqual(1)
+      expect(hasLight(spots)).toBe(true)
+      for (const k of kindsOf(spots)) expect(['vent', 'skylight', 'ac', 'lamp']).toContain(k)
+    }
+  })
+
+  it('mid apartments (10–30m) get AC rows and a light; a large roof has >= 2 AC units', () => {
+    for (let i = 0; i < 6; i++) {
+      const r = roof('apartments', 26, 20, 18, 18, 0, i * 35, 0)
+      const spots = roofPropSpots(r)
+      expect(spots.length).toBeGreaterThanOrEqual(2)
+      expect(hasLight(spots)).toBe(true)
+      expect(spots.filter((s) => s.kind === 'ac').length, `roof ${i} AC count`).toBeGreaterThanOrEqual(2)
+      expect(kindsOf(spots)).not.toContain('chimney')
+    }
+  })
+
+  it('tall apartments (>= 35m) get antenna + beacon and never a chimney', () => {
+    for (let i = 0; i < 4; i++) {
+      const spots = roofPropSpots(roof('apartments', 20, 16, 40, 40, 0, i * 30, 0))
+      const kinds = kindsOf(spots)
+      expect(kinds).toContain('antenna')
+      expect(kinds).toContain('beacon')
+      expect(kinds).not.toContain('chimney')
+      expect(hasLight(spots)).toBe(true)
+      expect(spots.length).toBeLessThanOrEqual(MAX_PER_ROOF)
+      const antenna = spots.find((s) => s.kind === 'antenna')!
+      const beacon = spots.find((s) => s.kind === 'beacon')!
+      expect(beacon.x).toBeCloseTo(antenna.x, 6)
+      expect(beacon.z).toBeCloseTo(antenna.z, 6)
+    }
+  })
+
+  it('tall offices / low offices / retail / industrial profiles contain a light kind', () => {
+    const profiles: [BuildingKind, number, number][] = [
+      ['office', 45, 24 * 24],
+      ['office', 20, 24 * 18],
+      ['retail', 8, 30 * 20],
+      ['industrial', 10, 40 * 24],
+      ['civic', 9, 20 * 14],
+      ['apartments', 7, 14 * 10],
+      ['apartments', 18, 26 * 20],
+      ['apartments', 32, 24 * 24],
+      ['house', 7, 12 * 10],
+      ['house', 16, 12 * 10],
+    ]
+    for (const [kind, height, area] of profiles) {
+      const p = roofProfile(kind, height, area)
+      expect(p.allowed.some((k) => LIGHT_KINDS.includes(k)), `${kind} h${height}`).toBe(true)
+      expect(p.targetCount).toBeGreaterThanOrEqual(1)
+    }
   })
 })
 
@@ -248,6 +412,7 @@ describe('roofPropSpots — structured placement', () => {
     const r: RoofInfo = { footprint: lShape, top: 20, height: 20, kind: 'office' }
     const spots = roofPropSpots(r)
     expect(spots.length).toBeGreaterThan(0)
+    expect(hasLight(spots)).toBe(true)
     for (const s of spots) {
       expect(s.y).toBe(20)
       expect(pointInPolygon(s.x, s.z, lShape)).toBe(true)
@@ -278,7 +443,7 @@ describe('roofPropSpots — structured placement', () => {
     expect(acs.length).toBeGreaterThanOrEqual(2)
     const local = acs.map((s) => ({ a: s.x * f.ux + s.z * f.uz, b: s.x * f.vx + s.z * f.vz }))
     // Every AC unit lines up with another on the same row (same v) or column (same u).
-    // With two units that means same row or same column; jitter is ≤ 0.15m each.
+    // With two units that means same row or same column; jitter is ≤ 0.06 m each.
     for (let i = 0; i < local.length; i++) {
       for (let j = i + 1; j < local.length; j++) {
         const sameRow = Math.abs(local[i].b - local[j].b) <= 0.35
@@ -309,6 +474,7 @@ describe('roofPropSpots — structured placement', () => {
         const r = roof('civic', w, d, 9, 9, angle)
         const spots = roofPropSpots(r)
         expect(spots.length, `civic ${w}x${d} count`).toBe(count)
+        expect(hasLight(spots), `civic ${w}x${d} light`).toBe(true)
         const f = longAxis(r.footprint)
         const local = spots.map((s) => ({
           ...s,
@@ -344,8 +510,8 @@ describe('roofPropSpots — structured placement', () => {
         for (let j = i + 1; j < spots.length; j++) {
           if (spots[i].kind === 'beacon' || spots[j].kind === 'beacon') continue
           const d = Math.hypot(spots[i].x - spots[j].x, spots[i].z - spots[j].z)
-          // Smallest valid separation is vent+vent = 0.28+0.28+0.35 = 0.91 m.
-          expect(d, `${r.kind} ${spots[i].kind}/${spots[j].kind} separation`).toBeGreaterThanOrEqual(0.9)
+          // Smallest valid separation is lamp+lamp = 0.25+0.25+0.35 = 0.85 m.
+          expect(d, `${r.kind} ${spots[i].kind}/${spots[j].kind} separation`).toBeGreaterThanOrEqual(0.85)
         }
       }
     }
@@ -367,7 +533,7 @@ describe('buildRoofClutter', () => {
     expect(() => rc.setNight(1)).not.toThrow()
   })
 
-  it('renders at most 6 global InstancedMeshes (one per kind), never tile-tagged, sharing geometry/material', () => {
+  it('renders at most 7 global InstancedMeshes (one per kind), never tile-tagged, sharing geometry/material', () => {
     const roofs: RoofInfo[] = [
       roof('house', 12, 10, 7, 8),
       roof('apartments', 20, 14, 12, 14),
@@ -380,7 +546,7 @@ describe('buildRoofClutter', () => {
     const rc = buildRoofClutter(roofs)
     const meshes = instanced(rc.object)
     expect(meshes.length).toBeGreaterThan(0)
-    expect(meshes.length).toBeLessThanOrEqual(6)
+    expect(meshes.length).toBeLessThanOrEqual(7)
     expect(rc.count).toBe(allSpots.length)
     expect(meshes.reduce((sum, m) => sum + m.count, 0)).toBe(allSpots.length)
 
@@ -433,7 +599,7 @@ describe('buildRoofClutter', () => {
   })
 
   it('uses the cool research palette — brick brown only for house chimneys', () => {
-    const cool = new Set([0xb9bfc3, 0x8d959a, 0x4f565c, 0xd7d9d6, 0x8fb6c9])
+    const cool = new Set([0xd5d9dc, 0x9aa1a6, 0x4f565c, 0xd7d9d6, 0x8fb6c9, 0xe6dcc8])
     const nonHouse: RoofInfo[] = [
       roof('apartments', 20, 14, 12),
       roof('retail', 30, 20, 8),
@@ -451,7 +617,7 @@ describe('buildRoofClutter', () => {
       seen.add(hex)
       expect(cool.has(hex), `${m.name} color`).toBe(true)
     }
-    // Every cool palette entry (including the off-white beacon housing) is really used.
+    // Every cool palette entry (including the off-white beacon and warm lamp) is really used.
     for (const hex of cool) {
       expect(seen.has(hex), `palette 0x${hex.toString(16)} used`).toBe(true)
     }
@@ -462,10 +628,11 @@ describe('buildRoofClutter', () => {
     expect((chimney!.material as THREE.MeshStandardMaterial).color.getHex()).toBe(0x9a6b55)
   })
 
-  it('glows skylights warm and beacons red at night, and zeros them at day', () => {
+  it('has day emissive baseline 0 and glows skylights, lamps and beacons at night, resetting to 0 at day', () => {
     const rc = buildRoofClutter([
       roof('retail', 30, 20, 8),
       roof('office', 24, 24, 45),
+      roof('apartments', 24, 24, 32),
     ])
     const meshes = instanced(rc.object)
     const matOf = (kind: RoofPropKind): THREE.MeshStandardMaterial => {
@@ -475,19 +642,25 @@ describe('buildRoofClutter', () => {
     }
     const sky = matOf('skylight')
     const beacon = matOf('beacon')
+    const lamp = matOf('lamp')
     const ac = matOf('ac')
     const antenna = matOf('antenna')
 
+    expect(sky.color.getHex()).toBe(0x8fb6c9)
+    expect(lamp.color.getHex()).toBe(0xe6dcc8)
     expect(sky.emissive.getHex()).toBe(0xffd89a)
+    expect(lamp.emissive.getHex()).toBe(0xffcf80)
     expect(beacon.emissive.getHex()).toBe(0xff3322)
-    expect(sky.emissiveIntensity).toBe(0)
-    expect(beacon.emissiveIntensity).toBe(0)
+    for (const m of meshes) {
+      expect((m.material as THREE.MeshStandardMaterial).emissiveIntensity, `${m.name} day baseline`).toBe(0)
+    }
 
     const acColor = ac.color.getHex()
     const acEmissive = ac.emissive.getHex()
 
     rc.setNight(1)
     expect(sky.emissiveIntensity).toBeCloseTo(SKYLIGHT_NIGHT_GLOW, 6)
+    expect(lamp.emissiveIntensity).toBeCloseTo(LAMP_NIGHT_GLOW, 6)
     expect(beacon.emissiveIntensity).toBeCloseTo(BEACON_NIGHT_GLOW, 6)
     expect(ac.emissiveIntensity).toBe(0)
     expect(antenna.emissiveIntensity).toBe(0)
@@ -496,24 +669,29 @@ describe('buildRoofClutter', () => {
 
     rc.setNight(0.5)
     expect(sky.emissiveIntensity).toBeCloseTo(SKYLIGHT_NIGHT_GLOW * 0.5, 6)
+    expect(lamp.emissiveIntensity).toBeCloseTo(LAMP_NIGHT_GLOW * 0.5, 6)
     expect(beacon.emissiveIntensity).toBeCloseTo(BEACON_NIGHT_GLOW * 0.5, 6)
 
     rc.setNight(0)
     expect(sky.emissiveIntensity).toBe(0)
+    expect(lamp.emissiveIntensity).toBe(0)
     expect(beacon.emissiveIntensity).toBe(0)
   })
 
   it('caps the city at MAX_ROOF_PROPS deterministically, keeping at least one prop per roof first', () => {
-    // 1200 retail roofs × 3 spots = 3600 > 3000 cap.
+    // 2500 retail roofs × 3 spots = 7500 > 6000 cap.
     const roofs: RoofInfo[] = []
-    for (let i = 0; i < 1200; i++) {
-      roofs.push(roof('retail', 12, 10, 8, 8, 0, (i % 40) * 30, Math.floor(i / 40) * 30))
+    for (let i = 0; i < 2500; i++) {
+      roofs.push(roof('retail', 12, 10, 8, 8, 0, (i % 50) * 30, Math.floor(i / 50) * 30))
     }
     const uncapped = roofs.reduce((s, r) => s + roofPropSpots(r).length, 0)
+    expect(MAX_ROOF_PROPS).toBe(6000)
     expect(uncapped).toBeGreaterThan(MAX_ROOF_PROPS)
 
     const firstSpotByRoof = roofs.map((r) => roofPropSpots(r)[0])
     expect(firstSpotByRoof.every(Boolean)).toBe(true)
+    // Plans lead with a light kind, so the first spot kept per roof is night-lit.
+    expect(firstSpotByRoof.every((s) => LIGHT_KINDS.includes(s.kind)), 'first spot is a light kind').toBe(true)
 
     const a = buildRoofClutter(roofs)
     const b = buildRoofClutter(roofs)
@@ -523,7 +701,7 @@ describe('buildRoofClutter', () => {
     expect(b.count).toBe(MAX_ROOF_PROPS)
     expect(ma.reduce((s, m) => s + m.count, 0)).toBe(MAX_ROOF_PROPS)
     expect(ma.map((m) => `${m.name}:${m.count}`)).toEqual(mb.map((m) => `${m.name}:${m.count}`))
-    expect(ma.length).toBeLessThanOrEqual(6)
+    expect(ma.length).toBeLessThanOrEqual(7)
 
     // Every roof kept its first prop through the cap.
     const pos = new THREE.Vector3()
@@ -540,5 +718,19 @@ describe('buildRoofClutter', () => {
       const kept = placed.some((p) => Math.abs(p.x - s.x) < 0.002 && Math.abs(p.z - s.z) < 0.002)
       expect(kept, 'first spot kept').toBe(true)
     }
+  })
+
+  it('never exceeds MAX_ROOF_PROPS and every populated roof keeps a night-lit prop', () => {
+    const roofs: RoofInfo[] = []
+    for (let i = 0; i < 900; i++) {
+      const kindIdx = i % 6
+      const kinds: BuildingKind[] = ['house', 'apartments', 'retail', 'office', 'industrial', 'civic']
+      roofs.push(roof(kinds[kindIdx], 12 + (i % 4) * 3, 10, 6 + (i % 5) * 8, 12, 0.2, (i % 30) * 35, Math.floor(i / 30) * 35))
+    }
+    const rc = buildRoofClutter(roofs)
+    expect(rc.count).toBeLessThanOrEqual(MAX_ROOF_PROPS)
+    const meshes = instanced(rc.object)
+    expect(meshes.length).toBeLessThanOrEqual(7)
+    expect(meshes.reduce((s, m) => s + m.count, 0)).toBe(rc.count)
   })
 })

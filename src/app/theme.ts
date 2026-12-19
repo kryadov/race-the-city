@@ -45,8 +45,8 @@ export interface WorldRefs {
    *  one merged mesh, flipped by material here. Optional: a city may have no crossing. */
   archways?: THREE.Object3D
   /** Rooftop clutter (AC units, vents, house chimneys, antennas, skylights,
-   *  beacons) — instanced, static world, flipped by material here. Optional: a
-   *  city may have no flat roof. */
+   *  beacons, service lamps) — instanced, static world, flipped by material
+   *  here. Optional: a city may have no flat roof. */
   roofClutter?: THREE.Object3D
 }
 

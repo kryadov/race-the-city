@@ -763,9 +763,10 @@ async function loadCity(query: string): Promise<void> {
     const { mesh: buildingsMesh, footprints, tops, roofs, facades: newFacades } = buildBuildings(world.buildings, provider, snow)
     facades = newFacades
     // Rooftop clutter (AC units, vents, house chimneys, antennas, skylights,
-    // beacons): type-aware, deterministic per roof, one global instanced mesh per
-    // kind (≤6 draw calls), decorative (no colliders). Built from the roofs
-    // buildBuildings returned so props know each roof's kind, height and top.
+    // beacons, service lamps): type/height-aware, seeded per roof, one global
+    // instanced mesh per kind (≤7 draw calls), decorative (no colliders). Built
+    // from the roofs buildBuildings returned so props know each roof's kind,
+    // height and top; every eligible roof gets a night-lit prop.
     roofClutter = buildRoofClutter(roofs)
     const normalRoads = world.roads.filter((r) => !r.bridge && !r.tunnel)
     const bridgeRoads = world.roads.filter((r) => r.bridge)
@@ -1452,10 +1453,10 @@ async function loadCity(query: string): Promise<void> {
         LAMP_MAT.emissiveIntensity = night * 1.6 // street lamps glow after dusk
         POOL_MAT.opacity = night * 0.5 // and throw a soft pool of light on the road
         facades?.setNight(night) // windows come on behind them
-        // Roof skylights glow warm and antenna beacons red after dusk. In neon
-        // the theme owns the roofClutter materials (wireframe + amber), so leave
-        // them alone; on return to day the theme restores day values and this
-        // updates them again on the next frame.
+        // Roof skylights and service lamps glow warm and antenna beacons red
+        // after dusk. In neon the theme owns the roofClutter materials (wireframe
+        // + amber), so leave them alone; on return to day the theme restores day
+        // values and this updates them again on the next frame.
         if (roofClutter && theme.current !== 'neon') roofClutter.setNight(night)
         sky2.update(dt, stage.camera.position.x, stage.camera.position.z, night)
         birds.update(dt, stage.camera.position.x, stage.camera.position.z, car.x, car.z)

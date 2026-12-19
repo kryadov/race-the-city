@@ -6,6 +6,29 @@ you play-test that version.
 > Keep this current: every release adds an entry here in the same change as the version bump
 > (see AGENTS.md). The recent entries carry a "what to look for" so a new feature is easy to find.
 
+## v0.153.2 — roofs that actually show: lamps, AC units and variety
+- **Every eligible roof (≥12 m²) is now populated and night-lit.** Each roof gets at least one
+  prop AND at least one glowing kind — a skylight, the new warm rooftop service **lamp**, or an
+  antenna beacon. Narrow/sliver/concave roofs fall back to a small interior lamp (or a skylight
+  when there is room) instead of a lone central vent stick; tiny roofs under 12 m² stay bare.
+- **AC units read from the air.** Bigger 1.5×0.8×1.05 m housing with a fan cowl in brighter
+  galvanized grey (`0xd5d9dc`), medium-steel vents, dark antennas, brick chimneys on low houses
+  only, cool-blue skylights, off-white/red beacons and pale-warm lamps with amber night glow
+  (`LAMP_NIGHT_GLOW` 2.2).
+- **Real variety, still type/height-aware.** Seeded per-footprint plan variants so identical
+  neighbouring buildings differ: cottages and low apartments get skylight/lamp/vent mixes, mid
+  apartments get ≥2 AC units in service rows with vent/skylight/lamp, tall ≥30–35 m blocks get
+  antenna + lamplight and ≥35 m towers get antenna + red beacon; retail gets AC banks and big-box
+  skylight rows, offices AC grids, industrial skylight/vent rows with a lamp, civic keeps its
+  mirrored layout (now with skylights).
+- **Visibility fixes.** Edge inset relaxed 1.2 → 0.45 m, jitter 0.06 m, minimum roof area 20 → 12 m²,
+  city cap 3,000 → 6,000 props (still ≤6 per roof, pass 1 keeps one light prop per roof). Still
+  exactly one global `InstancedMesh` per kind — now ≤7 draw calls total — sharing geometry and
+  materials, glowing wireframe in neon.
+- 👀 Play-test at night over a dense city: every roof should show clutter with lit lamps/
+  skylights, neighbouring roofs should look varied, AC units should be clearly visible from the
+  air, and FPS/draw calls should be unchanged from 0.153.1.
+
 ## v0.153.1 — roofs that fit their buildings
 - **Roof clutter now reads by building type.** Low houses get a brick chimney, vent or skylight;
   apartments get vents, skylights and a small AC condenser on a service row; retail gets AC/RTU

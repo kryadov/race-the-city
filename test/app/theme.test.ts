@@ -120,7 +120,7 @@ describe('ThemeController', () => {
     expect(mat.emissiveIntensity).toBe(dayIntensity)
   })
 
-  it('neon-styles the real roofClutter builder materials (incl. skylights/beacons) and restores day values', () => {
+  it('neon-styles the real roofClutter builder materials (incl. skylights/lamps/beacons) and restores day values', () => {
     const { stage } = makeStage()
     const theme = new ThemeController(stage)
     const square = (cx: number, cz: number, size: number) => {
@@ -135,11 +135,13 @@ describe('ThemeController', () => {
     const rc = buildRoofClutter([
       { footprint: square(0, 0, 30), top: 8, height: 8, kind: 'retail' },
       { footprint: square(60, 0, 24), top: 45, height: 45, kind: 'office' },
+      { footprint: square(120, 0, 24), top: 32, height: 32, kind: 'apartments' },
     ])
     const world = { ...makeWorld(), roofClutter: rc.object }
     theme.setWorld(world)
     const sky = (rc.object.getObjectByName('roof-skylight') as THREE.InstancedMesh).material as THREE.MeshStandardMaterial
     const beacon = (rc.object.getObjectByName('roof-beacon') as THREE.InstancedMesh).material as THREE.MeshStandardMaterial
+    const lamp = (rc.object.getObjectByName('roof-lamp') as THREE.InstancedMesh).material as THREE.MeshStandardMaterial
     const skyDay = sky.emissive.getHex()
 
     theme.toggle() // neon: every roof material flipped to glowing wireframe
@@ -158,10 +160,13 @@ describe('ThemeController', () => {
     theme.toggle() // day: day emissive restored, then setNight can drive it again
     expect(sky.emissive.getHex()).toBe(skyDay)
     expect(sky.emissiveIntensity).toBe(0)
+    expect(lamp.emissive.getHex()).toBe(0xffcf80)
+    expect(lamp.emissiveIntensity).toBe(0)
     expect(beacon.emissive.getHex()).toBe(0xff3322)
     expect(beacon.emissiveIntensity).toBe(0)
     rc.setNight(1)
     expect(sky.emissiveIntensity).toBeGreaterThan(0)
+    expect(lamp.emissiveIntensity).toBeGreaterThan(0)
     expect(beacon.emissiveIntensity).toBeGreaterThan(0)
   })
 

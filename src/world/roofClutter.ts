@@ -3,8 +3,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { BuildingKind, Vec2 } from '../geo/types'
 import { pointInPolygon } from '../physics/collide'
 
-/** The six kinds of rooftop clutter. Brick chimneys belong to houses only. */
-export type RoofPropKind = 'ac' | 'vent' | 'chimney' | 'antenna' | 'skylight' | 'beacon'
+/** The seven kinds of rooftop clutter. Brick chimneys belong to houses only. */
+export type RoofPropKind = 'ac' | 'vent' | 'chimney' | 'antenna' | 'skylight' | 'beacon' | 'lamp'
 
 /** One placed rooftop object: local metres, sitting on the roof at `y`. */
 export interface RoofPropSpot {
@@ -31,34 +31,38 @@ export interface RoofClutter {
   count: number
 }
 
-export const MAX_ROOF_PROPS = 3000
+export const MAX_ROOF_PROPS = 6000
 export const MAX_PER_ROOF = 6
-export const MIN_ROOF_AREA = 20
+export const MIN_ROOF_AREA = 12
 /** Base clear strip kept inside every roof edge, before the prop's own radius. */
-export const EDGE_INSET = 1.2
-/** Roof height from which an office tower earns an antenna beacon. */
+export const EDGE_INSET = 0.45
+/** Roof height from which an office/apartment tower earns an antenna beacon. */
 export const BEACON_MIN_HEIGHT = 35
 /** Tallest a house may be and still carry a traditional brick chimney. */
 export const CHIMNEY_MAX_HEIGHT = 14
 /** Emissive intensities at full night. */
 export const SKYLIGHT_NIGHT_GLOW = 1.5
 export const BEACON_NIGHT_GLOW = 2.2
+export const LAMP_NIGHT_GLOW = 2.2
 
-const KINDS: readonly RoofPropKind[] = ['ac', 'vent', 'chimney', 'antenna', 'skylight', 'beacon']
+const KINDS: readonly RoofPropKind[] = ['ac', 'vent', 'chimney', 'antenna', 'skylight', 'beacon', 'lamp']
 const TAU = Math.PI * 2
-const POS_JITTER = 0.15 // metres: small deterministic nudge, never a splat
+const POS_JITTER = 0.06 // metres: small deterministic nudge, never a splat
 const ROT_JITTER = 0.08 // radians: small deterministic yaw variation
 const MIN_SEPARATION_PAD = 0.35 // metres clear between two prop footprints
 
 /** Approximate footprint radius of each model, for edge clearance and separation. */
 const PROP_RADIUS: Record<RoofPropKind, number> = {
-  ac: 0.65,
+  ac: 0.8,
   vent: 0.28,
-  chimney: 0.4,
+  chimney: 0.45,
   antenna: 0.5,
-  skylight: 0.65,
+  skylight: 0.7,
   beacon: 0.15,
+  lamp: 0.25,
 }
+
+const LIGHT_KINDS: ReadonlySet<RoofPropKind> = new Set<RoofPropKind>(['skylight', 'lamp', 'beacon'])
 
 export type RoofLayout = 'house' | 'rows' | 'grid' | 'symmetrical'
 
@@ -77,31 +81,51 @@ export interface RoofProfile {
 export function roofProfile(kind: BuildingKind, height: number, area: number): RoofProfile {
   switch (kind) {
     case 'house': {
-      const allowed: RoofPropKind[] =
-        height < CHIMNEY_MAX_HEIGHT ? ['chimney', 'vent', 'skylight'] : ['vent', 'skylight']
-      return { allowed, targetCount: area >= 60 ? 2 : 1, maxCount: 2, layout: 'house' }
+      const low = height < CHIMNEY_MAX_HEIGHT
+      const allowed: RoofPropKind[] = low
+        ? ['chimney', 'vent', 'skylight', 'lamp']
+        : ['vent', 'skylight', 'lamp']
+      const targetCount = area < 30 ? 1 : area < 100 ? 2 : 3
+      return { allowed, targetCount, maxCount: 3, layout: 'house' }
     }
-    case 'apartments':
+    case 'apartments': {
+      if (height < 10) {
+        return {
+          allowed: ['vent', 'skylight', 'ac', 'lamp'],
+          targetCount: area < 90 ? 2 : 3,
+          maxCount: 3,
+          layout: 'rows',
+        }
+      }
+      if (height < 30) {
+        return {
+          allowed: ['vent', 'skylight', 'ac', 'lamp'],
+          targetCount: area < 80 ? 2 : area < 180 ? 3 : area < 400 ? 4 : 5,
+          maxCount: 5,
+          layout: 'rows',
+        }
+      }
       return {
-        allowed: ['vent', 'skylight', 'ac'],
-        targetCount: area < 60 ? 1 : area < 220 ? 2 : 3,
-        maxCount: 3,
+        allowed: ['vent', 'skylight', 'ac', 'lamp', 'antenna', 'beacon'],
+        targetCount: 6,
+        maxCount: 6,
         layout: 'rows',
       }
+    }
     case 'retail':
       return {
-        allowed: ['ac', 'skylight', 'vent'],
-        targetCount: area < 80 ? 2 : area < 350 ? 3 : area < 1000 ? 4 : 5,
-        maxCount: 5,
+        allowed: ['ac', 'skylight', 'vent', 'lamp'],
+        targetCount: area < 80 ? 2 : area < 350 ? 3 : area < 1000 ? 4 : area < 3000 ? 5 : 6,
+        maxCount: 6,
         layout: 'rows',
       }
     case 'office': {
       const tall = height >= BEACON_MIN_HEIGHT
       const allowed: RoofPropKind[] = tall
-        ? ['ac', 'vent', 'antenna', 'beacon']
-        : ['ac', 'vent', 'antenna']
+        ? ['ac', 'vent', 'antenna', 'beacon', 'skylight', 'lamp']
+        : ['ac', 'vent', 'antenna', 'skylight', 'lamp']
       const targetCount = tall
-        ? 5
+        ? 6
         : area < 100
           ? 2
           : area < 450
@@ -109,18 +133,18 @@ export function roofProfile(kind: BuildingKind, height: number, area: number): R
             : area < 1500
               ? 4
               : 5
-      return { allowed, targetCount, maxCount: 5, layout: 'grid' }
+      return { allowed, targetCount, maxCount: tall ? 6 : 5, layout: 'grid' }
     }
     case 'industrial':
       return {
-        allowed: ['skylight', 'vent'],
+        allowed: ['skylight', 'vent', 'lamp'],
         targetCount: area < 80 ? 2 : area < 300 ? 3 : area < 900 ? 4 : area < 2000 ? 5 : 6,
         maxCount: 6,
         layout: 'rows',
       }
     case 'civic':
       return {
-        allowed: ['vent', 'skylight', 'ac'],
+        allowed: ['vent', 'skylight', 'ac', 'lamp'],
         targetCount: area < 60 ? 1 : area < 220 ? 2 : area < 700 ? 3 : 4,
         maxCount: 4,
         layout: 'symmetrical',
@@ -333,9 +357,9 @@ function serviceRowCandidates(frame: Frame, kind: RoofPropKind, side: number, st
   const pushRow = (b: number): void => {
     if (!rows.some((r) => Math.abs(r - b) < 0.05)) rows.push(b)
   }
-  if (serviceB > 0.6) pushRow(side * serviceB)
+  if (serviceB > 0.4) pushRow(side * serviceB)
   pushRow(0)
-  if (serviceB > 0.6) {
+  if (serviceB > 0.4) {
     pushRow(-side * serviceB)
     pushRow(side * serviceB * 0.5)
     pushRow(-side * serviceB * 0.5)
@@ -411,63 +435,311 @@ function candidatesFor(
   }
   switch (prop) {
     case 'ac':
-      if (roofKind === 'retail' || roofKind === 'apartments') {
-        return serviceRowCandidates(frame, 'ac', side, 2.4)
+      if (roofKind === 'retail' || roofKind === 'apartments' || roofKind === 'office') {
+        return serviceRowCandidates(frame, 'ac', side, 1.9)
       }
       return gridCandidates(frame, 2.4, 2.4, 'rows')
     case 'vent':
-      return gridCandidates(frame, 2.8, 2.8, 'rows')
+      return gridCandidates(frame, 2.4, 2.4, 'rows')
+    case 'lamp':
+      return gridCandidates(frame, 2.4, 2.4, 'rows')
     case 'chimney':
       return gridCandidates(frame, 2.4, 2.4, 'radial')
     case 'antenna':
       return gridCandidates(frame, 2.4, 2.4, 'radial')
     case 'skylight':
-      return gridCandidates(frame, 2.4, 2.4, 'rows')
+      return serviceRowCandidates(frame, 'skylight', side, 2.2)
     case 'beacon':
       return []
   }
 }
 
-/** The deterministic kind sequence a roof's profile asks for. */
+function pickVariant<T>(variants: readonly T[], rng: () => number): T {
+  const i = Math.min(variants.length - 1, Math.floor(rng() * variants.length))
+  return variants[i]
+}
+
+/** The deterministic, seeded kind sequence a roof's profile asks for. */
 function planFor(roof: RoofInfo, profile: RoofProfile, rng: () => number): RoofPropKind[] {
   const target = Math.min(profile.targetCount, MAX_PER_ROOF)
   const kind = roof.kind
   if (kind === 'house') {
     if (roof.height < CHIMNEY_MAX_HEIGHT) {
-      return target >= 2 ? ['chimney', rng() < 0.5 ? 'vent' : 'skylight'] : ['chimney']
+      if (target >= 3) {
+        return pickVariant<RoofPropKind[]>(
+          [
+            ['skylight', 'chimney', 'vent'],
+            ['skylight', 'chimney', 'lamp'],
+            ['lamp', 'chimney', 'vent'],
+          ],
+          rng,
+        )
+      }
+      if (target === 2) {
+        return pickVariant<RoofPropKind[]>(
+          [
+            ['skylight', 'chimney'],
+            ['lamp', 'chimney'],
+            ['skylight', 'lamp'],
+          ],
+          rng,
+        )
+      }
+      return [rng() < 0.5 ? 'skylight' : 'lamp']
     }
-    if (target >= 2) return ['vent', 'skylight']
-    return [rng() < 0.5 ? 'vent' : 'skylight']
+    if (target >= 3) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'vent', 'lamp'],
+          ['lamp', 'vent', 'skylight'],
+          ['skylight', 'vent', 'vent'],
+        ],
+        rng,
+      )
+    }
+    if (target === 2) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'vent'],
+          ['lamp', 'vent'],
+          ['skylight', 'lamp'],
+        ],
+        rng,
+      )
+    }
+    return [rng() < 0.5 ? 'skylight' : 'lamp']
   }
   if (kind === 'apartments') {
-    return target >= 3 ? ['vent', 'skylight', 'ac'] : target >= 2 ? ['vent', 'skylight'] : ['vent']
+    if (roof.height < 10) {
+      if (target >= 3) {
+        return pickVariant<RoofPropKind[]>(
+          [
+            ['lamp', 'skylight', 'vent'],
+            ['skylight', 'ac', 'vent'],
+            ['lamp', 'ac', 'vent'],
+            ['skylight', 'vent', 'lamp'],
+          ],
+          rng,
+        )
+      }
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'vent'],
+          ['skylight', 'ac'],
+          ['lamp', 'skylight'],
+        ],
+        rng,
+      )
+    }
+    if (roof.height < 30) {
+      if (target >= 5) {
+        return pickVariant<RoofPropKind[]>(
+          [
+            ['skylight', 'ac', 'ac', 'vent', 'lamp'],
+            ['lamp', 'ac', 'ac', 'vent', 'skylight'],
+            ['lamp', 'ac', 'ac', 'ac', 'vent'],
+          ],
+          rng,
+        )
+      }
+      if (target === 4) {
+        return pickVariant<RoofPropKind[]>(
+          [
+            ['skylight', 'ac', 'ac', 'vent'],
+            ['lamp', 'ac', 'ac', 'vent'],
+            ['skylight', 'ac', 'ac', 'lamp'],
+            ['lamp', 'ac', 'ac', 'skylight'],
+          ],
+          rng,
+        )
+      }
+      if (target === 3) {
+        return pickVariant<RoofPropKind[]>(
+          [
+            ['skylight', 'ac', 'vent'],
+            ['lamp', 'ac', 'vent'],
+            ['skylight', 'vent', 'lamp'],
+            ['skylight', 'ac', 'lamp'],
+          ],
+          rng,
+        )
+      }
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'ac'],
+          ['lamp', 'vent'],
+          ['skylight', 'vent'],
+          ['skylight', 'lamp'],
+        ],
+        rng,
+      )
+    }
+    if (roof.height >= BEACON_MIN_HEIGHT) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'antenna', 'beacon', 'ac', 'ac', 'vent'],
+          ['lamp', 'antenna', 'beacon', 'ac', 'ac', 'vent'],
+        ],
+        rng,
+      )
+    }
+    return pickVariant<RoofPropKind[]>(
+      [
+        ['skylight', 'antenna', 'ac', 'ac', 'vent', 'lamp'],
+        ['lamp', 'antenna', 'ac', 'ac', 'vent', 'skylight'],
+      ],
+      rng,
+    )
   }
   if (kind === 'retail') {
-    if (target >= 5) return ['ac', 'ac', 'ac', 'skylight', 'vent']
-    if (target === 4) return ['ac', 'ac', 'skylight', 'vent']
-    if (target === 3) return ['ac', 'ac', 'skylight']
-    return ['ac', 'skylight']
+    if (target >= 6) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'skylight', 'skylight', 'vent', 'vent', 'lamp'],
+          ['lamp', 'ac', 'ac', 'ac', 'skylight', 'vent'],
+          ['skylight', 'ac', 'ac', 'ac', 'vent', 'lamp'],
+        ],
+        rng,
+      )
+    }
+    if (target === 5) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'skylight', 'skylight', 'vent', 'lamp'],
+          ['lamp', 'ac', 'ac', 'ac', 'skylight'],
+          ['skylight', 'ac', 'ac', 'ac', 'vent'],
+        ],
+        rng,
+      )
+    }
+    if (target === 4) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'ac', 'ac', 'vent'],
+          ['lamp', 'ac', 'ac', 'skylight'],
+          ['skylight', 'ac', 'ac', 'lamp'],
+        ],
+        rng,
+      )
+    }
+    if (target === 3) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'ac', 'ac'],
+          ['lamp', 'ac', 'skylight'],
+          ['skylight', 'ac', 'vent'],
+        ],
+        rng,
+      )
+    }
+    return pickVariant<RoofPropKind[]>(
+      [
+        ['skylight', 'ac'],
+        ['lamp', 'ac'],
+        ['skylight', 'vent'],
+      ],
+      rng,
+    )
   }
   if (kind === 'office') {
-    if (roof.height >= BEACON_MIN_HEIGHT) return ['antenna', 'beacon', 'ac', 'ac', 'vent']
-    if (target >= 5) return ['antenna', 'ac', 'ac', 'ac', 'vent']
-    if (target === 4) return ['antenna', 'ac', 'ac', 'vent']
-    if (target === 3) return ['ac', 'ac', 'vent']
-    return ['ac', 'ac']
+    if (roof.height >= BEACON_MIN_HEIGHT) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'antenna', 'beacon', 'ac', 'ac', 'vent'],
+          ['lamp', 'skylight', 'antenna', 'beacon', 'ac', 'ac'],
+        ],
+        rng,
+      )
+    }
+    if (target >= 5) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'ac', 'ac', 'ac', 'vent'],
+          ['lamp', 'ac', 'ac', 'ac', 'vent'],
+        ],
+        rng,
+      )
+    }
+    if (target === 4) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'ac', 'ac', 'vent'],
+          ['lamp', 'ac', 'ac', 'vent'],
+          ['skylight', 'ac', 'ac', 'lamp'],
+        ],
+        rng,
+      )
+    }
+    if (target === 3) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'ac', 'ac'],
+          ['lamp', 'ac', 'vent'],
+          ['skylight', 'ac', 'vent'],
+        ],
+        rng,
+      )
+    }
+    return pickVariant<RoofPropKind[]>(
+      [
+        ['skylight', 'ac'],
+        ['lamp', 'ac'],
+        ['skylight', 'vent'],
+      ],
+      rng,
+    )
   }
   if (kind === 'industrial') {
-    if (target >= 6) return ['skylight', 'skylight', 'skylight', 'vent', 'vent', 'vent']
-    if (target === 5) return ['skylight', 'skylight', 'skylight', 'vent', 'vent']
-    if (target === 4) return ['skylight', 'skylight', 'vent', 'vent']
-    if (target === 3) return ['skylight', 'skylight', 'vent']
-    return ['skylight', 'vent']
+    if (target >= 6) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'skylight', 'skylight', 'vent', 'vent', 'lamp'],
+          ['skylight', 'vent', 'skylight', 'vent', 'skylight', 'lamp'],
+        ],
+        rng,
+      )
+    }
+    if (target === 5) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'skylight', 'skylight', 'vent', 'lamp'],
+          ['skylight', 'skylight', 'vent', 'vent', 'lamp'],
+        ],
+        rng,
+      )
+    }
+    if (target === 4) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'skylight', 'vent', 'lamp'],
+          ['skylight', 'skylight', 'vent', 'vent'],
+        ],
+        rng,
+      )
+    }
+    if (target === 3) {
+      return pickVariant<RoofPropKind[]>(
+        [
+          ['skylight', 'skylight', 'vent'],
+          ['skylight', 'vent', 'lamp'],
+        ],
+        rng,
+      )
+    }
+    return pickVariant<RoofPropKind[]>(
+      [
+        ['skylight', 'vent'],
+        ['lamp', 'vent'],
+      ],
+      rng,
+    )
   }
-  // civic: sparse, symmetrical mirrored pairs of vents/skylights (even counts)
-  // with a centre skylight for odd counts.
+  // civic: sparse, symmetrical mirrored pairs about the roof centre, with at
+  // least one glowing skylight (centre for odd counts, pair for even).
   if (target >= 4) return ['vent', 'vent', 'skylight', 'skylight']
   if (target === 3) return ['vent', 'vent', 'skylight']
-  if (target === 2) return ['vent', 'vent']
-  return ['vent']
+  if (target === 2) return ['skylight', 'skylight']
+  return ['skylight']
 }
 
 function tooClose(x: number, z: number, kind: RoofPropKind, placed: RoofPropSpot[]): boolean {
@@ -480,11 +752,21 @@ function tooClose(x: number, z: number, kind: RoofPropKind, placed: RoofPropSpot
   return false
 }
 
-/** Best strictly-interior point near the centre, used when a roof is too tight for the grid. */
-function findInteriorPoint(ring: Vec2[], frame: Frame): { x: number; z: number; dist: number } | null {
+/**
+ * Best strictly-interior point, preferring the point farthest from every edge.
+ * Scans the whole oriented frame bbox, so a rotated or concave footprint whose
+ * bbox centre (or even centroid) lies outside still gets a reasonable interior
+ * spot. `accept` lets a caller demand clearance from already-placed props.
+ */
+function findInteriorPoint(
+  ring: Vec2[],
+  frame: Frame,
+  accept?: (x: number, z: number) => boolean,
+): { x: number; z: number; dist: number } | null {
   let best: { x: number; z: number; dist: number } | null = null
   const consider = (x: number, z: number): void => {
     if (!pointInPolygon(x, z, ring)) return
+    if (accept && !accept(x, z)) return
     const d = distToEdges(x, z, ring)
     if (!best || d > best.dist) best = { x, z, dist: d }
   }
@@ -492,7 +774,7 @@ function findInteriorPoint(ring: Vec2[], frame: Frame): { x: number; z: number; 
   consider(c.x, c.z)
   const centre = frame.point(0, 0)
   consider(centre.x, centre.z)
-  const N = 14
+  const N = 16
   for (let i = 0; i <= N; i++) {
     const a = -frame.halfU + (2 * frame.halfU * i) / N
     for (let j = 0; j <= N; j++) {
@@ -517,8 +799,10 @@ function normalizeAngle(a: number): number {
  * filtered to points inside the polygon with `EDGE_INSET + prop radius` clear of
  * every edge, then each profile kind takes the next free slot so units line up
  * in rows/columns rather than scattering. Every roof of at least MIN_ROOF_AREA
- * gets at least one low-profile prop, falling back to an interior vent if no
- * grid slot fits.
+ * gets at least one prop AND at least one night-lit prop (skylight, lamp or
+ * beacon): the plan leads with a light kind, and if the structured plan cannot
+ * place any light (sliver/concave roof), a lamp — or skylight when there is
+ * room — is dropped at the best interior point.
  */
 export function roofPropSpots(roof: RoofInfo): RoofPropSpot[] {
   const ring = roof.footprint
@@ -537,9 +821,7 @@ export function roofPropSpots(roof: RoofInfo): RoofPropSpot[] {
   for (const propKind of plan) {
     if (spots.length >= MAX_PER_ROOF) break
     if (propKind === 'beacon') {
-      if (antennaSpot) {
-        spots.push({ ...antennaSpot, kind: 'beacon' })
-      }
+      if (antennaSpot) spots.push({ ...antennaSpot, kind: 'beacon' })
       continue
     }
     const margin = EDGE_INSET + PROP_RADIUS[propKind] + POS_JITTER
@@ -574,17 +856,43 @@ export function roofPropSpots(roof: RoofInfo): RoofPropSpot[] {
     }
   }
 
-  if (spots.length === 0) {
-    const p = findInteriorPoint(ring, frame)
-    if (p && p.dist > 1e-4) {
-      spots.push({
-        kind: 'vent',
+  // Guarantee a night-lit prop on every eligible roof: fallback is a small
+  // service lamp (or a skylight when there is room), never just a vent stick.
+  if (!spots.some((s) => LIGHT_KINDS.has(s.kind))) {
+    const fallback = (): RoofPropSpot | null => {
+      if (spots.length >= MAX_PER_ROOF) return null
+      const accept = spots.length
+        ? (x: number, z: number): boolean => !tooClose(x, z, 'lamp', spots)
+        : undefined
+      const p = findInteriorPoint(ring, frame, accept)
+      if (!p || p.dist <= 1e-4) return null
+      const room = p.dist >= EDGE_INSET + PROP_RADIUS.skylight
+      // Prefer a skylight on an otherwise-empty roof when it fits; when other
+      // props are already down, a small lamp is the safe fallback.
+      const kind: RoofPropKind = room && spots.length === 0 ? 'skylight' : 'lamp'
+      const scale =
+        kind === 'lamp' ? Math.min(0.95, Math.max(0.35, p.dist / PROP_RADIUS.lamp)) : 0.95
+      return {
+        kind,
         x: p.x,
         z: p.z,
         y: roof.top,
         rot: normalizeAngle(frame.angle),
-        scale: 0.95,
-      })
+        scale,
+      }
+    }
+    const fb = fallback()
+    if (fb) {
+      spots.push(fb)
+    } else if (spots.length > 0) {
+      // Full roof with no light: convert the last plain prop into a lamp in
+      // place (smaller footprint, so edge inset and separation stay valid).
+      for (let i = spots.length - 1; i >= 0; i--) {
+        if (spots[i].kind !== 'antenna' && spots[i].kind !== 'beacon') {
+          spots[i] = { ...spots[i], kind: 'lamp', scale: Math.min(spots[i].scale, 0.95) }
+          break
+        }
+      }
     }
   }
 
@@ -593,16 +901,17 @@ export function roofPropSpots(roof: RoofInfo): RoofPropSpot[] {
 
 // ---------------------------------------------------------------------------
 // Shared low-poly models and cool-palette materials: one geometry + one material
-// per kind, rendered as one global InstancedMesh per kind (≤ 6 draw calls).
+// per kind, rendered as one global InstancedMesh per kind (≤ 7 draw calls).
 // ---------------------------------------------------------------------------
 
 const MATERIAL_COLOR: Record<RoofPropKind, number> = {
-  ac: 0xb9bfc3, // galvanized light grey
-  vent: 0x8d959a, // medium steel
+  ac: 0xd5d9dc, // bright galvanized light grey, stands out on grey roofs
+  vent: 0x9aa1a6, // medium steel
   chimney: 0x9a6b55, // brick / terracotta — houses only
   antenna: 0x4f565c, // dark metal
   skylight: 0x8fb6c9, // cool blue glass
   beacon: 0xd7d9d6, // off-white housing with red emissive lens
+  lamp: 0xe6dcc8, // pale warm service-light housing
 }
 
 const boxAt = (w: number, h: number, d: number, y: number, x = 0, z = 0): THREE.BufferGeometry => {
@@ -618,9 +927,9 @@ const cylAt = (rTop: number, rBot: number, h: number, y: number, seg = 8): THREE
   return g
 }
 
-/** Packaged AC / RTU: housing box + raised top fan cowl (24 tris). */
+/** Packaged AC / RTU: chunky housing box + raised top fan cowl (24 tris). */
 function acGeometry(): THREE.BufferGeometry {
-  return mergeGeometries([boxAt(1.2, 0.75, 0.9, 0.375), boxAt(0.55, 0.1, 0.55, 0.8)])
+  return mergeGeometries([boxAt(1.5, 0.8, 1.05, 0.4), boxAt(0.6, 0.12, 0.6, 0.86)])
 }
 
 /** Vent pipe / steel exhaust stack: tapered 6-sided cylinder (24 tris). */
@@ -648,6 +957,13 @@ function beaconGeometry(): THREE.BufferGeometry {
   return boxAt(0.24, 0.24, 0.24, 3.12)
 }
 
+/** Rooftop service light: slim 4-sided post + glowing warm head box (~20 tris). */
+function lampGeometry(): THREE.BufferGeometry {
+  const post = new THREE.CylinderGeometry(0.035, 0.05, 0.7, 4, 1, true)
+  post.translate(0, 0.35, 0)
+  return mergeGeometries([post, boxAt(0.32, 0.14, 0.32, 0.77)])
+}
+
 const GEOMETRY: Record<RoofPropKind, () => THREE.BufferGeometry> = {
   ac: acGeometry,
   vent: ventGeometry,
@@ -655,6 +971,7 @@ const GEOMETRY: Record<RoofPropKind, () => THREE.BufferGeometry> = {
   antenna: antennaGeometry,
   skylight: skylightGeometry,
   beacon: beaconGeometry,
+  lamp: lampGeometry,
 }
 
 function makeMaterial(kind: RoofPropKind): THREE.MeshStandardMaterial {
@@ -667,7 +984,7 @@ function makeMaterial(kind: RoofPropKind): THREE.MeshStandardMaterial {
   }
   switch (kind) {
     case 'ac':
-      return new THREE.MeshStandardMaterial(base)
+      return new THREE.MeshStandardMaterial({ ...base, metalness: 0.15, roughness: 0.6 })
     case 'vent':
       return new THREE.MeshStandardMaterial({ ...base, metalness: 0.3, roughness: 0.65 })
     case 'chimney':
@@ -689,6 +1006,14 @@ function makeMaterial(kind: RoofPropKind): THREE.MeshStandardMaterial {
         emissive: 0xff3322,
         emissiveIntensity: 0,
       })
+    case 'lamp':
+      return new THREE.MeshStandardMaterial({
+        ...base,
+        metalness: 0.05,
+        roughness: 0.45,
+        emissive: 0xffcf80,
+        emissiveIntensity: 0,
+      })
   }
 }
 
@@ -696,11 +1021,12 @@ function makeMaterial(kind: RoofPropKind): THREE.MeshStandardMaterial {
  * Build the rooftop clutter for a city's roofs.
  *
  * Spots are capped at MAX_ROOF_PROPS deterministically — every roof keeps its
- * first prop before any roof gets extras — then bucketed by kind into ONE
- * global InstancedMesh per kind (≤ 6 draw calls per city, never tile-tagged,
- * so the tile culler leaves these city-wide meshes alone). Decorative only: no
- * colliders and no shadows. The returned handle exposes `setNight` to glow
- * skylights warm and beacons red after dusk.
+ * first prop (a night-lit kind, since each plan leads with one) before any roof
+ * gets extras — then bucketed by kind into ONE global InstancedMesh per kind
+ * (≤ 7 draw calls per city, never tile-tagged, so the tile culler leaves these
+ * city-wide meshes alone). Decorative only: no colliders and no shadows. The
+ * returned handle exposes `setNight` to glow skylights and lamps warm and
+ * beacons red after dusk.
  */
 export function buildRoofClutter(roofs: RoofInfo[]): RoofClutter {
   const group = new THREE.Group()
@@ -787,10 +1113,12 @@ export function buildRoofClutter(roofs: RoofInfo[]): RoofClutter {
 
   const skylightMat = materials.get('skylight') ?? null
   const beaconMat = materials.get('beacon') ?? null
+  const lampMat = materials.get('lamp') ?? null
   const setNight = (night: number): void => {
     const n = Math.max(0, Math.min(1, Number.isFinite(night) ? night : 0))
     if (skylightMat) skylightMat.emissiveIntensity = n * SKYLIGHT_NIGHT_GLOW
     if (beaconMat) beaconMat.emissiveIntensity = n * BEACON_NIGHT_GLOW
+    if (lampMat) lampMat.emissiveIntensity = n * LAMP_NIGHT_GLOW
   }
 
   return { object: group, setNight, count: total }
